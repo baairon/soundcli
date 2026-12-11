@@ -154,10 +154,12 @@ export class Library {
     try {
       mkdirSync(path.dirname(libraryIndexFile), { recursive: true });
       const text = JSON.stringify(this.index);
+      // A temp file of its own: the write in flight is using the other one.
+      // When even that cannot be written (a full disk), neither can the
+      // index, and a write in place would only cut it short.
+      const tmp = `${libraryIndexFile}.quit.tmp`;
+      writeFileSync(tmp, text, "utf8");
       try {
-        // A temp file of its own: the write in flight is using the other one.
-        const tmp = `${libraryIndexFile}.quit.tmp`;
-        writeFileSync(tmp, text, "utf8");
         renameSync(tmp, libraryIndexFile);
       } catch {
         // Windows refuses the rename while a scanner has the index open. A

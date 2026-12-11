@@ -162,7 +162,10 @@ export async function indexAudioByBasename(
         await walk(full);
       } else if (
         e.isFile() &&
-        AUDIO_EXTS.has(path.extname(e.name).toLowerCase())
+        AUDIO_EXTS.has(path.extname(e.name).toLowerCase()) &&
+        // What a Mac writes beside each file on a USB drive or into a zip
+        // ("._song.mp3", also under __MACOSX): its metadata, not audio.
+        !e.name.startsWith("._")
       ) {
         const arr = byBasename.get(e.name);
         if (arr) arr.push(full);
@@ -201,6 +204,23 @@ export function playlistFromPath(
   const parent = segs[segs.length - 1];
   if (!parent || parent === "Singles") return undefined;
   return parent;
+}
+
+/**
+ * The folders above a playlist's own folder, outermost first: what a file
+ * manager shows around it. A platform folder and the account folder under
+ * it belong to the download layout, not to the user, so they are left out.
+ * Empty for a file outside the library.
+ */
+export function foldersAbove(
+  filePath: string,
+  libraryDir: string | undefined,
+): string[] {
+  if (!libraryDir) return [];
+  const rel = path.relative(libraryDir, path.dirname(filePath));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return [];
+  const segs = rel.split(path.sep).slice(0, -1);
+  return SOURCE_BY_FOLDER.has(segs[0] ?? "") ? segs.slice(2) : segs;
 }
 
 /**

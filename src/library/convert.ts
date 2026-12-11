@@ -183,6 +183,12 @@ export async function convertLibrary(
     const temp = `${target}.tmp`;
     const { audio, lossless } = audioFor(recipe, track);
     try {
+      // Two songs can share a name ("Intro.flac" beside "Intro.mp3"): the
+      // rename below would put this one over the other.
+      if (await fs.stat(target).then(() => true, () => false)) {
+        throw new Error(`${target} is already there`);
+      }
+      const before = await fs.stat(track.filePath);
       await execa(
         resolvedFfmpegPath(),
         [
@@ -191,8 +197,10 @@ export async function convertLibrary(
           "error",
           "-i",
           track.filePath,
+          // An Ogg file keeps its tags on its audio stream, not on the file,
+          // and mp3 and m4a only write the file's tags.
           "-map_metadata",
-          "0",
+          /^\.(ogg|opus)$/i.test(path.extname(track.filePath)) ? "0:s:a:0" : "0",
           ...(ART[recipe.ext] ?? ["-vn"]),
           ...audio,
           "-f",
@@ -201,6 +209,12 @@ export async function convertLibrary(
         ],
         { cancelSignal: signal },
       );
+      // A song still being copied in has grown since ffmpeg began, and what
+      // it read is only the start of it.
+      const after = await fs.stat(track.filePath);
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+        throw new Error(`${track.filePath} changed while it was converted`);
+      }
       // Only now is it safe to disturb what the user already has.
       await fs.rename(temp, target);
       if (target !== track.filePath) {

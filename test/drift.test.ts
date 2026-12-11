@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   findDuplicates,
+  foldersAbove,
   nameKey,
   indexAudioByBasename,
   ownerFolderOf,
@@ -135,6 +136,29 @@ describe("ownerFolderOf", () => {
   });
 });
 
+describe("foldersAbove", () => {
+  const lib = path.join(os.tmpdir(), "lib");
+  const p = (...segs: string[]) => path.join(lib, ...segs);
+
+  it("lists the folders around a playlist's own folder, outermost first", () => {
+    expect(foldersAbove(p("Zebra Tapes", "Albums", "Night Drive", "s.m4a"), lib)).toEqual([
+      "Zebra Tapes",
+      "Albums",
+    ]);
+    expect(foldersAbove(p("Zebra Tapes", "Night Drive", "s.m4a"), lib)).toEqual(["Zebra Tapes"]);
+    expect(foldersAbove(p("DJ Sets", "s.mp3"), lib)).toEqual([]);
+    expect(foldersAbove(p("s.mp3"), lib)).toEqual([]);
+  });
+  it("leaves out the platform and account folders of a download", () => {
+    expect(foldersAbove(p("SoundCloud", "lumen", "Liked Songs", "s.m4a"), lib)).toEqual([]);
+    expect(foldersAbove(p("YouTube", "Chill", "s.m4a"), lib)).toEqual([]);
+  });
+  it("is empty outside the library", () => {
+    expect(foldersAbove(path.join(os.tmpdir(), "x", "y", "s.mp3"), lib)).toEqual([]);
+    expect(foldersAbove(p("A", "B", "s.mp3"), undefined)).toEqual([]);
+  });
+});
+
 describe("setFolderKey", () => {
   const lib = path.join(os.tmpdir(), "lib");
   const at = (...segs: string[]) =>
@@ -200,6 +224,19 @@ describe("indexAudioByBasename", () => {
     expect(map.get("song.mp3")?.length).toBe(2);
     expect(map.has("cover.jpg")).toBe(false);
     expect(map.has("notes.json")).toBe(false);
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("skips the '._' twin a Mac writes beside each file", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-scan-"));
+    await fs.mkdir(path.join(dir, "__MACOSX", "a"), { recursive: true });
+    await fs.writeFile(path.join(dir, "a.mp3"), "x");
+    await fs.writeFile(path.join(dir, "._a.mp3"), "x");
+    await fs.writeFile(path.join(dir, "__MACOSX", "a", "._a.mp3"), "x");
+
+    const map = await indexAudioByBasename(dir);
+    expect([...map.entries()]).toEqual([["a.mp3", [path.join(dir, "a.mp3")]]]);
 
     await fs.rm(dir, { recursive: true, force: true });
   });

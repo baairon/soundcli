@@ -28,6 +28,7 @@ import {
   needsConversion,
   type ConvertProgress,
 } from "../../library/convert";
+import { converting } from "../../library/auto-convert";
 import {
   AUDIO_FORMATS,
   DEFAULT_AUDIO_FORMAT,
@@ -492,9 +493,11 @@ export function Settings() {
   }
 
   if (mode === "format-apply") {
-    // Converting rewrites files a running download may be landing next to;
-    // pointing new downloads elsewhere touches nothing, so only that waits.
+    // Converting rewrites files a running download may be landing next to,
+    // or that the convert of songs added by hand is working on; pointing new
+    // downloads elsewhere touches nothing, so only that waits.
     const busy = queue.activeCount > 0;
+    const adding = converting();
     const switching = convertTarget !== format;
     const songs = pending(convertTarget);
     const count = `${songs.length} song${songs.length === 1 ? "" : "s"}`;
@@ -502,7 +505,7 @@ export function Settings() {
     const options = [
       { label: "‹ Cancel", value: "cancel" },
       ...(switching ? [{ label: "New downloads only", value: "save" }] : []),
-      ...(busy
+      ...(busy || adding
         ? []
         : [
             {
@@ -522,6 +525,10 @@ export function Settings() {
             <Text color={COLOR.bad}>
               {"Downloads are running. Converting waits for them to finish."}
             </Text>
+          ) : adding ? (
+            <Text color={COLOR.bad}>
+              {"Wait until the songs you added are converted."}
+            </Text>
           ) : (
             <>
               <Text dimColor>{`${ICON.dot} Replaced where they already live`}</Text>
@@ -534,8 +541,10 @@ export function Settings() {
           options={options}
           onChange={(v) => {
             if (v === "save") saveFormat(convertTarget);
-            // A download may have started while the page sat open.
-            else if (v === "convert" && queue.activeCount === 0) runConvert();
+            // A download, or a convert of added songs, may have started
+            // while the page sat open.
+            else if (v === "convert" && queue.activeCount === 0 && !converting())
+              runConvert();
             else setMode("menu");
           }}
         />

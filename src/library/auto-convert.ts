@@ -22,7 +22,8 @@ const ANY = ".*";
  * lossless when it becomes m4a. Null when the line is not a rule.
  */
 export function parseRule(line: string, format: string): { from: string; to: Recipe } | null {
-  const [head = "", ...audio] = line.trim().split(/\s+/);
+  // "flac = m4a" as well: split apart, "= m4a" went to ffmpeg as options.
+  const [head = "", ...audio] = line.trim().replace(/\s*=\s*/, "=").split(/\s+/);
   const [from = "", ext = format] = head.toLowerCase().split("=");
   if (!(`.${from}` === ANY || AUDIO_EXTS.has(`.${from}`)) || !AUDIO_EXTS.has(`.${ext}`)) return null;
   return { from: `.${from}`, to: audio.length > 0 ? { ext, audio } : { ext } };
@@ -106,6 +107,7 @@ export async function autoConvertAdded(deps: AutoConvertDeps): Promise<string | 
   try {
     await deps.ensureTools?.();
     let n = 0;
+    let lost = 0;
     for (const { to, tracks } of due) {
       const { result } = await convertLibrary(tracks, to, {
         signal: deps.signal,
@@ -117,8 +119,15 @@ export async function autoConvertAdded(deps: AutoConvertDeps): Promise<string | 
       const bad = result.missingEncoder ? tracks.map((t) => t.filePath) : result.failed;
       for (const file of bad) failed.add(file);
       n += result.converted;
+      lost += bad.length;
     }
-    return n > 0 ? `Converted ${n} added song${n === 1 ? "" : "s"}` : null;
+    // A failure is said once too: a rule with a mistake in it would
+    // otherwise look like nothing happening at all.
+    const songs = (k: number): string => `${k} added song${k === 1 ? "" : "s"}`;
+    if (lost === 0) return n > 0 ? `Converted ${songs(n)}` : null;
+    return n > 0
+      ? `Converted ${songs(n)}, ${lost} could not be converted`
+      : `${songs(lost)} could not be converted`;
   } finally {
     running = false;
   }

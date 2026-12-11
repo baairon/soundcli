@@ -40,6 +40,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       { keys: "↵", label: "Open / play" },
       { keys: "1-5", label: "Jump section" },
       { keys: "/", label: "Search" },
+      { keys: "[ ]", label: "Switch tab" },
       { keys: "d", label: "Delete" },
       { keys: "t", label: "Rename" },
       { keys: "tab", label: "Switch pane" },
@@ -126,7 +127,7 @@ export function footerHints(
       return [
         { keys: "↵", label: "Open" },
         { keys: "/", label: "Search" },
-        { keys: "[ ]", label: "Source" },
+        { keys: "[ ]", label: "Tabs" },
         { keys: "d", label: "Delete" },
         { keys: "t", label: "Rename" },
         PANE,
@@ -136,7 +137,7 @@ export function footerHints(
       return [
         { keys: "↵", label: "Play" },
         { keys: "/", label: "Search" },
-        { keys: "[ ]", label: "Source" },
+        { keys: "[ ]", label: "Tabs" },
         { keys: "d", label: "Delete" },
         PANE,
         ALWAYS,
@@ -145,7 +146,7 @@ export function footerHints(
       return [
         { keys: "↵", label: "Play" },
         { keys: "/", label: "Search" },
-        { keys: "[ ]", label: "Source" },
+        { keys: "[ ]", label: "Tabs" },
         { keys: "d", label: "Delete" },
         { keys: "t", label: "Rename" },
         PANE,

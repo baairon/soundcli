@@ -114,6 +114,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   const verb = args[0]!;
   if (verb === "config") return parseConfig(args.slice(1));
   if (verb === "library") {
+    if (args.includes("--help") || args.includes("-h")) return { kind: "help" };
     const bad = args.slice(1).find((a) => a !== "--json");
     return bad
       ? { kind: "invalid", arg: bad, in: "library", why: `library takes only --json, not "${bad}"` }
@@ -199,6 +200,7 @@ add and sync exit with
   143   killed by another program
 
 tip: quote links that contain & (e.g. "https://...?list=...")
+tip: in PowerShell, put spaces around | ("<tab>=artist:<name> | <name>")
 tip: run "sndcli sync" from Task Scheduler, cron or launchd
 tip: songs you put in the music folder yourself are picked up when the
      dashboard opens, or when add or sync runs

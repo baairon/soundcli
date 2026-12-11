@@ -1,8 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { reconcileLibrary } from "../src/library/reconcile";
+import { reconcileLibrary, type FileFacts } from "../src/library/reconcile";
 import type { Library } from "../src/library/library";
 import type { Track } from "../src/library/types";
 
@@ -176,6 +176,24 @@ describe("reconcileLibrary", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("leaves the index alone while the music folder is not there", async () => {
+    // A drive that is not plugged in: every song would read as gone.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-drive-"));
+    const lib = path.join(dir, "Music");
+    const library = fakeLibrary([
+      track({ id: "youtube:a", filePath: path.join(lib, "song.mp3") }),
+    ]);
+    const r = await reconcileLibrary(library, undefined, lib);
+
+    expect(r.prunedMissing).toBe(0);
+    expect(library.all().map((t) => t.id)).toEqual(["youtube:a"]);
+    // With the folder there, a song that is gone from it is pruned.
+    await fs.mkdir(lib);
+    expect((await reconcileLibrary(library, undefined, lib)).prunedMissing).toBe(1);
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
   it("never steals a present track's file when re-linking", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-claim-"));
     const present = path.join(dir, "song.mp3");
@@ -320,6 +338,25 @@ describe("reconcileLibrary", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("keeps what it has read of a big folder when the rescan is cut short", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-big-"));
+    for (let i = 0; i < 300; i++) {
+      await fs.writeFile(path.join(dir, `${i} Ember.mp3`), "audio");
+    }
+    // The last file is never read: the app quits first.
+    let calls = 0;
+    const readFile = (): Promise<FileFacts | null> =>
+      ++calls === 300 ? new Promise(() => {}) : Promise.resolve({ durationSec: 60 });
+    const library = fakeLibrary([]);
+    void reconcileLibrary(library, undefined, dir, readFile);
+
+    await vi.waitFor(() =>
+      expect(library.all().filter((t) => t.durationSec === 60).length).toBeGreaterThanOrEqual(250),
+    );
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
   it("never adopts a file a download already claims", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-claimed-"));
     const f = path.join(dir, "song.mp3");
@@ -347,6 +384,22 @@ describe("reconcileLibrary", () => {
 
     expect(r.adopted).toBe(0);
     expect(library.all().map((t) => t.id)).toEqual(["youtube:a"]);
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("drops a Mac's '._' twin that an earlier version adopted", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-twin-"));
+    const twin = path.join(dir, "._song.mp3");
+    await fs.writeFile(path.join(dir, "song.mp3"), "audio");
+    await fs.writeFile(twin, "x");
+
+    const library = fakeLibrary([
+      track({ id: "local:._song.mp3", source: "local", filePath: twin }),
+    ]);
+    await reconcileLibrary(library, undefined, dir, async () => null);
+
+    expect(library.all().map((t) => path.basename(t.filePath))).toEqual(["song.mp3"]);
 
     await fs.rm(dir, { recursive: true, force: true });
   });

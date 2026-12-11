@@ -21,7 +21,7 @@ import { Library as LibraryStore } from "../library/library";
 import { migrateOwnerLayout } from "../library/migrate";
 import { reconcileLibrary } from "../library/reconcile";
 import { autoConvertAdded, converting } from "../library/auto-convert";
-import { legacyArchiveFile } from "../config/paths";
+import { configFile, legacyArchiveFile } from "../config/paths";
 import type { Track } from "../library/types";
 import { Playback, type PlaybackState } from "../player/playback";
 import { PlayHistory } from "../player/history";
@@ -62,6 +62,27 @@ interface Boot {
   queue: DownloadQueue;
   playback: Playback;
   history: PlayHistory;
+}
+
+/**
+ * The config file when it says something `current()` does not, for taking in
+ * a change made with `sndcli config` meanwhile; null when there is nothing to
+ * take. `writes` counts this dashboard's own writes and holds the latest: it
+ * reads only once they have landed, and gives up when another starts
+ * meanwhile, so it never undoes one. A file that can't be read or parsed
+ * loads as the first-run defaults, which it turns away.
+ */
+export async function changedOnDisk(
+  current: () => Config | null,
+  writes: { count: number; last: Promise<unknown> },
+  read: () => Promise<Config> = loadConfig,
+): Promise<Config | null> {
+  const started = writes.count;
+  await writes.last;
+  const disk = await read().catch(() => null);
+  const now = current();
+  if (!disk?.firstRunComplete || !now || writes.count !== started) return null;
+  return Object.keys(changedKeys(now, disk)).length > 0 ? disk : null;
 }
 
 function Content({ section }: { section: Section }) {
@@ -120,6 +141,11 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
   // The config as last rendered, for working out what a change touched.
   const lastConfig = useRef<Config | null>(null);
   lastConfig.current = config;
+  const writes = useRef({ count: 0, last: Promise.resolve() as Promise<unknown> });
+  const writeConfig = (change: (disk: Config) => Config): void => {
+    writes.current.count++;
+    writes.current.last = patchConfig(change).catch(() => {});
+  };
   // Stops an auto-convert in flight when the app quits.
   const convertAbort = useRef(new AbortController());
   // Bumped by `r` on the setup-failed screen to re-run the whole bootstrap.
@@ -209,7 +235,9 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
     if (booting.current) return;
     booting.current = true;
     void (async () => {
-      const cfg = await loadConfig();
+      // A config file a hand edit broke stops the start with its own
+      // message: running on the defaults would point at the wrong folder.
+      const cfg = await loadConfig(undefined, true);
       // A link passed on the command line means the user has self-onboarded:
       // skip the welcome tour and drop straight into downloading it (the
       // config write below persists the flag).
@@ -230,6 +258,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
       void fs.rm(legacyArchiveFile, { force: true }).catch(() => {});
       const binaries = await ensureBinaries(setStatus);
       const playback = new Playback(binaries.mpv);
+      playback.live = (t) => library.get(t.id) ?? t;
 
       // Recently played: record every track the player actually starts,
       // including auto-advance and next/prev, not just explicit picks.
@@ -369,7 +398,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
         setPendingAdd(initialAdd);
       }
       // In line with every later write (see setConfig), so none overtakes it.
-      void patchConfig(() => cfg).catch(() => {});
+      writeConfig(() => cfg);
     })()
       .catch((e: unknown) => {
         // A dashboard that could not finish setup cannot take links in, so it
@@ -422,19 +451,29 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
     if (!library || reconciling.current || converting()) return;
     if (Date.now() - lastReconcile.current < 5_000) return;
     reconciling.current = true;
-    // A fresh cache per run so the missing-check and prune passes share stats
-    // (one access per track, not two), while each run still sees current disk.
-    void reconcileLibrary(library, new Map<string, boolean>(), config?.libraryDir)
-      .then((r) => {
-        // Only touch recently-played when a prune actually removed tracks, so a
-        // reconcile that changed nothing writes nothing.
+    void (async () => {
+      // A change made with `sndcli config` comes in first, as if made here
+      // (but not written), so the tabs, the rescan and the convert follow it.
+      const disk = await changedOnDisk(() => lastConfig.current, writes.current);
+      if (disk) {
+        setConfigState(disk);
+        boot.queue.updateConfig(disk);
+      }
+      const cfg = disk ?? config;
+      try {
+        // A fresh cache per run so the missing-check and prune passes share
+        // stats (one access per track, not two), while each run still sees
+        // current disk.
+        const r = await reconcileLibrary(library, new Map<string, boolean>(), cfg?.libraryDir);
+        // Only touch recently-played when a prune actually removed tracks, so
+        // a reconcile that changed nothing writes nothing.
         if (r.prunedMissing > 0) boot.history.retain((id) => library.has(id));
-      })
-      .finally(() => {
+      } finally {
         lastReconcile.current = Date.now();
         reconciling.current = false;
-        if (config) convertAdded(config, library, boot.queue, boot.playback);
-      });
+        if (cfg) convertAdded(cfg, library, boot.queue, boot.playback);
+      }
+    })().catch(() => {});
   }, [boot, config, convertAdded]);
 
   useEffect(() => {
@@ -584,7 +623,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
       // Only what this change touched is written, so a setting that
       // `sndcli config` changed while this dashboard was open stays.
       const changes = prev ? changedKeys(prev, c) : c;
-      void patchConfig((disk) => ({ ...disk, ...changes })).catch(() => {});
+      writeConfig((disk) => ({ ...disk, ...changes }));
     },
     [boot],
   );
@@ -650,11 +689,13 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
 
   if (error) {
     // Almost always a first run with no network: stay calm, offer a retry.
+    // The one other cause names itself: a config file that will not parse.
     return (
       <Box flexDirection="column" paddingX={1} paddingY={1}>
         <Text color={COLOR.warn}>
-          Couldn&apos;t set up the audio tools. Check your connection, or
-          install yt-dlp and ffmpeg with your package manager.
+          {error.startsWith(configFile)
+            ? error
+            : "Couldn't set up the audio tools. Check your connection, or install yt-dlp and ffmpeg with your package manager."}
         </Text>
         <Box marginTop={1}>
           <Text wrap="truncate-end">

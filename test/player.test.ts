@@ -42,6 +42,16 @@ describe("Playback without mpv (external engine)", () => {
     expect(opened).toContain("/tmp/c.mp3");
   });
 
+  it("plays a queued song from where a convert has moved it since", async () => {
+    const opened: string[] = [];
+    const p = new Playback(null, (f) => opened.push(f));
+    const list = [track("a"), track("b")];
+    p.live = (t) => (t.id === "b" ? { ...t, filePath: "/tmp/b.m4a" } : t);
+    await p.play(list[0]!, list);
+    await p.next();
+    expect(opened).toEqual(["/tmp/a.mp3", "/tmp/b.m4a"]);
+  });
+
   it("derives the index when not given one", async () => {
     const p = new Playback(null, () => {});
     const list = [track("x"), track("y"), track("z")];

@@ -165,6 +165,59 @@ describe("convertLibrary", () => {
     expect(await exists(path.join(root, "YouTube", "Set A", "Song One.mp3"))).toBe(false);
   });
 
+  it("never puts a song over another one that shares its name", async () => {
+    // Both would become "Intro.m4a", and so would the m4a already there.
+    const flac = await place(track("Intro", "flac"), "Ember");
+    const ogg = await place(track("Intro", "ogg"), "Static");
+    const mp3 = await place(track("Outro", "mp3"), "Night Drive");
+    const outro = await place(track("Outro", "m4a"), "Salt Lines");
+    vi.mocked(execa).mockImplementation((async (_bin: string, args: string[]) => {
+      const from = await fs.readFile(args[args.indexOf("-i") + 1]!, "utf8");
+      await fs.writeFile(args[args.length - 1]!, `${from} as m4a`);
+      return {} as never;
+    }) as never);
+
+    const { result } = await convertLibrary([flac, ogg, mp3], "m4a");
+
+    expect(result.converted).toBe(1);
+    expect(result.failed).toEqual([ogg.filePath, mp3.filePath]);
+    expect(await fs.readFile(targetPath(flac.filePath, "m4a"), "utf8")).toBe("Ember as m4a");
+    expect(await fs.readFile(ogg.filePath, "utf8")).toBe("Static");
+    expect(await fs.readFile(mp3.filePath, "utf8")).toBe("Night Drive");
+    expect(await fs.readFile(outro.filePath, "utf8")).toBe("Salt Lines");
+  });
+
+  it("keeps a song that was still being copied in while ffmpeg read it", async () => {
+    const t = await place(track("Song One", "flac"), "the first half");
+    vi.mocked(execa).mockImplementation((async (_bin: string, args: string[]) => {
+      await fs.writeFile(args[args.length - 1]!, "converted");
+      await fs.appendFile(t.filePath, " and the rest");
+      return {} as never;
+    }) as never);
+
+    const { result, changed } = await convertLibrary([t], "m4a");
+
+    expect(result.failed).toEqual([t.filePath]);
+    expect(changed).toEqual([]);
+    expect(await fs.readFile(t.filePath, "utf8")).toBe("the first half and the rest");
+    const target = targetPath(t.filePath, "m4a");
+    expect(await exists(target)).toBe(false);
+    expect(await exists(`${target}.tmp`)).toBe(false);
+  });
+
+  it("carries the tags an Ogg file keeps on its audio stream", async () => {
+    const tracks = await Promise.all([
+      place(track("Static", "ogg")),
+      place(track("Glass Hours", "opus")),
+      place(track("Night Drive", "mp3")),
+    ]);
+    await convertLibrary(tracks, "m4a");
+    const maps = vi
+      .mocked(execa)
+      .mock.calls.map((c) => (c[1] as string[])[(c[1] as string[]).indexOf("-map_metadata") + 1]);
+    expect(maps).toEqual(["0:s:a:0", "0:s:a:0", "0"]);
+  });
+
   it("leaves songs that are already in the target format alone", async () => {
     const already = await place(track("Song One", "mp3"));
     const other = await place(track("Song Two", "m4a"));

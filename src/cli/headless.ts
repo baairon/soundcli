@@ -150,7 +150,7 @@ export interface HeadlessDeps {
 
 /** Bring up the engine the way the dashboard does, minus everything it draws. */
 async function bootEngine(note: (message: string) => void): Promise<Engine> {
-  const config = await loadConfig();
+  const config = await loadConfig(undefined, true);
   const library = await Library.load();
   const exists = new Map<string, boolean>();
   await migrateOwnerLayout(library, config, exists);

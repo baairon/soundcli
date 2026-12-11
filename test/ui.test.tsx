@@ -7,11 +7,13 @@ import path from "node:path";
 import type { ReactNode } from "react";
 import { Box } from "ink";
 import { StoreContext, type Store } from "../src/ui/store";
-import { defaultConfig } from "../src/config/config";
+import { defaultConfig, loadConfig, type Config } from "../src/config/config";
 import { Library } from "../src/library/library";
 import type { Track } from "../src/library/types";
 import { DownloadQueue, type QueueItem } from "../src/download/queue";
 import { FakeQueue, asQueue, makeFakeLibrary } from "../scripts/fake-data";
+import { autoConvertAdded } from "../src/library/auto-convert";
+import { changedOnDisk } from "../src/ui/App";
 import { Playback } from "../src/player/playback";
 import { PlayHistory } from "../src/player/history";
 import { Library as LibrarySection } from "../src/ui/sections/Library";
@@ -251,6 +253,61 @@ describe("single-page sections render", () => {
     };
     const { lastFrame } = render(wrap(<NowPlayingBar />, ready));
     expect(lastFrame() ?? "").toContain("Nothing playing");
+  });
+
+  it("keeps a long playlist name to one line, ahead of its subtitle", async () => {
+    const root = path.join(os.tmpdir(), "lib-long");
+    const name = "Glass Hours (Deluxe Edition, Remastered With Bonus Tracks)";
+    const library = makeFakeLibrary(
+      [1, 2].map((n) => ({
+        id: `local:${n}`,
+        source: "local" as const,
+        sourceTrackId: String(n),
+        title: `Song ${n}`,
+        filePath: path.join(root, name, `${n}.flac`),
+        playlist: name,
+        durationSec: 200,
+        addedAt: new Date(2026, 0, n).toISOString(),
+      })),
+    );
+    const store = makeStore({
+      region: "content",
+      library,
+      config: { ...defaultConfig, libraryDir: root },
+    });
+    // The pane as wide as the app makes it for this contentWidth.
+    const { stdin, lastFrame } = render(
+      wrap(<Box width={store.contentWidth + 2}><Playlists /></Box>, store),
+    );
+    await tick();
+    stdin.write("\r");
+    await tick();
+    const [header, gap] = (lastFrame() ?? "").split("\n");
+    expect(header).toMatch(/^Glass Hours \(De.*…\s+2 songs\s+·\s+7 min$/);
+    expect(gap).toBe("");
+  });
+
+  it("SongList keeps a long group title on one line, with its count", () => {
+    const groups = [
+      {
+        title: `Zebra Tapes / Albums / Live Recordings and Rarities  ${ICON.dot}  2`,
+        items: [
+          { value: "a", title: "Night Drive" },
+          { value: "b", title: "Salt Lines" },
+        ],
+      },
+    ];
+    const { lastFrame } = render(
+      wrap(
+        <Box width={30}>
+          <SongList groups={groups} focused onSelect={() => {}} />
+        </Box>,
+        makeStore(),
+      ),
+    );
+    const lines = (lastFrame() ?? "").split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^Zebra Tapes.*….*·  2$/);
   });
 
   it("SongList truncates long titles to one line each (no two songs on a line)", () => {
@@ -685,6 +742,40 @@ describe("settings format", () => {
     expect(frame).toContain("Convert to m4a?");
     expect(frame).toContain("Convert 8 songs");
     expect(frame).not.toContain("New downloads only");
+  });
+
+  it("won't convert while songs added by hand are being converted", async () => {
+    // A convert of added songs, held at its start.
+    let release!: () => void;
+    const held = new Promise<void>((_, reject) => {
+      release = () => reject(new Error("released"));
+    });
+    const added: Track = {
+      id: "local:Drop/z.ogg",
+      source: "local",
+      sourceTrackId: "Drop/z.ogg",
+      title: "Static",
+      filePath: path.join(os.tmpdir(), "Drop", "z.ogg"),
+      addedAt: new Date(2026, 0, 1).toISOString(),
+      lossless: false,
+    };
+    const running = autoConvertAdded({
+      library: makeFakeLibrary([added]),
+      config: { ...defaultConfig, convertRules: ["ogg=mp3"] },
+      ensureTools: () => held,
+    }).catch(() => null);
+    try {
+      const { stdin, lastFrame } = render(wrap(<Settings />, withSongs()));
+      await openMenuRow(stdin, lastFrame, "Format");
+      stdin.write("\r"); // m4a, the setting, with every song still mp3
+      await tick();
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("Wait until the songs you added are converted.");
+      expect(frame).not.toContain("Convert 8 songs");
+    } finally {
+      release();
+      await running;
+    }
   });
 
   it("says a handle was saved", async () => {
@@ -1160,6 +1251,152 @@ describe("queue copy, banner, overlay, welcome paste", () => {
     expect(filterLine).toBeGreaterThan(allLine);
   });
 
+  it("playlists shows the folders above a playlist as groups, in name order", async () => {
+    const root = path.join(os.tmpdir(), "lib-nested");
+    const added = (id: string, ...segs: string[]): Track => ({
+      id: `local:${id}`,
+      source: "local",
+      sourceTrackId: id,
+      title: `Song ${id}`,
+      playlist: segs.at(-2),
+      filePath: path.join(root, ...segs),
+      // Newest first is the reverse of the name order below.
+      addedAt: new Date(2026, 0, id.charCodeAt(0)).toISOString(),
+    });
+    const library = makeFakeLibrary([
+      added("a", "Zebra Tapes", "Albums", "2021 Glass Hours", "a.m4a"),
+      added("b", "Zebra Tapes", "Albums", "2023 Night Drive", "b.m4a"),
+      added("c", "Zebra Tapes", "Singles", "Salt Lines", "c.m4a"),
+      {
+        ...added("d", "YouTube", "lumen", "Chill", "d.m4a"),
+        id: "youtube:d",
+        source: "youtube",
+        owner: "lumen",
+      },
+    ]);
+    const { lastFrame, stdin } = render(
+      wrap(
+        <Playlists />,
+        makeStore({
+          region: "content",
+          library,
+          config: {
+            ...defaultConfig,
+            libraryDir: root,
+            tabRules: ["Zebra Tapes=folder:Zebra Tapes"],
+          },
+        }),
+      ),
+    );
+    const rows = () =>
+      (lastFrame() ?? "")
+        .split("\n")
+        .map((l) => l.replace(/[❯▌]/g, "").trim())
+        .filter((l) => /Chill|Glass|Night|Salt|·\s+\d+$/.test(l))
+        .map((l) => l.replace(/\s+\d+ songs?$/, "").replace(/\s+/g, " "));
+
+    // Under All: the tab, then the folders inside it. A download's platform
+    // and account folders are not shown.
+    expect(rows()).toEqual([
+      "YouTube · 1",
+      "Chill",
+      "Zebra Tapes / Albums · 2",
+      "2021 Glass Hours",
+      "2023 Night Drive",
+      "Zebra Tapes / Singles · 1",
+      "Salt Lines",
+    ]);
+
+    // Inside the tab its own name is left out of the groups.
+    stdin.write("]");
+    await tick();
+    stdin.write("]");
+    await tick();
+    expect(rows()).toEqual([
+      "Albums · 2",
+      "2021 Glass Hours",
+      "2023 Night Drive",
+      "Singles · 1",
+      "Salt Lines",
+    ]);
+  });
+
+  it("playlists with no tabs groups by folder alone, in name order", async () => {
+    const root = path.join(os.tmpdir(), "lib-plain");
+    const added = (id: string, ...segs: string[]): Track => ({
+      id: `local:${id}`,
+      source: "local",
+      sourceTrackId: id,
+      title: `Song ${id}`,
+      playlist: segs.at(-2),
+      filePath: path.join(root, ...segs),
+      addedAt: new Date(2026, 0, 1).toISOString(),
+    });
+    const rowsOf = (tracks: Track[]) =>
+      (
+        render(
+          wrap(
+            <Playlists />,
+            makeStore({
+              region: "content",
+              library: makeFakeLibrary(tracks),
+              config: { ...defaultConfig, libraryDir: root },
+            }),
+          ),
+        ).lastFrame() ?? ""
+      )
+        .split("\n")
+        .map((l) => l.replace(/[❯▌]/g, "").trim())
+        .filter((l) => /Glass|Night|Salt|·\s+\d+$/.test(l))
+        .map((l) => l.replace(/\s+\d+ songs?$/, "").replace(/\s+/g, " "));
+
+    // Listed newest first, the reverse of the name order.
+    const flat = [added("a", "Salt Lines", "a.mp3"), added("b", "Glass Hours", "b.mp3")];
+    expect(rowsOf(flat)).toEqual(["Glass Hours", "Salt Lines"]);
+    // Nothing is set apart as "Other" when nothing has a tab.
+    expect(
+      rowsOf([...flat, added("c", "Zebra Tapes", "Albums", "Night Drive", "c.mp3")]),
+    ).toEqual(["Glass Hours", "Salt Lines", "Zebra Tapes / Albums · 1", "Night Drive"]);
+  });
+
+  it("playlists search finds a playlist by the folders it sits in", async () => {
+    const root = path.join(os.tmpdir(), "lib-search");
+    const library = makeFakeLibrary(
+      [
+        ["Zebra Tapes", "Albums", "Night Drive"],
+        ["Zebra Tapes", "Singles", "Salt Lines"],
+        ["Ember", "Glass Hours"],
+      ].map((segs, i) => ({
+        id: `local:${i}`,
+        source: "local" as const,
+        sourceTrackId: String(i),
+        title: `Song ${i}`,
+        playlist: segs.at(-1),
+        filePath: path.join(root, ...segs, `${i}.mp3`),
+        addedAt: new Date(2026, 0, 1 + i).toISOString(),
+      })),
+    );
+    const { stdin, lastFrame } = render(
+      wrap(
+        <Playlists />,
+        makeStore({
+          region: "content",
+          library,
+          config: { ...defaultConfig, libraryDir: root },
+        }),
+      ),
+    );
+    await tick();
+    stdin.write("/");
+    await tick();
+    stdin.write("zebra");
+    await tick();
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Night Drive");
+    expect(frame).toContain("Salt Lines");
+    expect(frame).not.toContain("Glass Hours");
+  });
+
   it("playlists drill-down does not violate hook order", async () => {
     const store = makeStore({
       region: "content",
@@ -1433,5 +1670,56 @@ describe("queue copy, banner, overlay, welcome paste", () => {
     stdin.write(ESC);
     await escTick();
     expect(lastFrame() ?? "").toContain("Press / to search…");
+  });
+});
+
+describe("config changed outside the dashboard", () => {
+  it("takes in a change made with sndcli config, and only a sound one", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "sndcli-ui-config-"));
+    const file = path.join(dir, "config.json");
+    const now: Config = { ...defaultConfig, libraryDir: dir, firstRunComplete: true };
+    await fs.writeFile(file, JSON.stringify(now));
+    const writes = { count: 0, last: Promise.resolve() as Promise<unknown> };
+    const read = () => loadConfig(file);
+    try {
+      expect(await changedOnDisk(() => now, writes, read)).toBeNull();
+      const rules = ["Zebra=artist:Zebra Tapes"];
+      await fs.writeFile(file, JSON.stringify({ ...now, tabRules: rules }));
+      expect((await changedOnDisk(() => now, writes, read))?.tabRules).toEqual(rules);
+      // Half written, or no config at all: left alone, never applied.
+      await fs.writeFile(file, '{"libraryDir": "');
+      expect(await changedOnDisk(() => now, writes, read)).toBeNull();
+      await fs.writeFile(file, "null");
+      expect(await changedOnDisk(() => now, writes, read)).toBeNull();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never undoes a change the dashboard is still saving", async () => {
+    const now: Config = { ...defaultConfig, firstRunComplete: true };
+    // The file as the next read would find it.
+    let onDisk = now;
+    const read = async () => ({ ...onDisk });
+    // A handle set here, its write not landed yet.
+    const mine = { ...now, youtubeHandle: "lumen" };
+    let land!: () => void;
+    const writes = {
+      count: 1,
+      last: new Promise<void>((r) => (land = r)).then(() => {
+        onDisk = mine;
+      }) as Promise<unknown>,
+    };
+    const seen = changedOnDisk(() => mine, writes, read);
+    await tick();
+    land();
+    expect(await seen).toBeNull();
+    // A write that starts while the file is read: what was read is dropped.
+    onDisk = { ...mine, tabOrder: ["Zebra"] };
+    const raced = changedOnDisk(() => mine, writes, () => {
+      writes.count++;
+      return read();
+    });
+    expect(await raced).toBeNull();
   });
 });

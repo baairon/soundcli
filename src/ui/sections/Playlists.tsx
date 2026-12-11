@@ -15,7 +15,7 @@ import { COLOR, ICON } from "../theme";
 import { cleanText, formatDuration, formatRuntime } from "../../util/format";
 import { fuzzyFilter } from "../../util/fuzzy";
 import { deleteTracks } from "../../library/delete";
-import { setFolderKey } from "../../library/drift";
+import { foldersAbove, setFolderKey } from "../../library/drift";
 import {
   buildCategories,
   parseTabRule,
@@ -32,6 +32,8 @@ interface SetInfo {
   source: CategoryKey;
   owner?: string;
   name: string;
+  /** The folders above this one in the music folder (see foldersAbove). */
+  above: string[];
   tracks: Track[];
 }
 
@@ -51,6 +53,44 @@ const toSetItem = (s: SetInfo) => ({
   title: setLabel(s),
   meta: `${s.tracks.length} song${s.tracks.length === 1 ? "" : "s"}`,
 });
+
+const inNameOrder = (a: string, b: string): number =>
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+
+/**
+ * One tab's sets as groups, one for each folder path above them, so the
+ * music folder's own nesting shows: `Albums` and `Singles` under one artist
+ * folder read as two groups. The part of the path every set shares says
+ * nothing and is left out. `tab` leads each title when given.
+ */
+function folderGroups(sets: SetInfo[], tab?: string): SongGroup[] {
+  const first = sets[0]?.above ?? [];
+  let shared = first.length;
+  for (const s of sets) {
+    let i = 0;
+    while (i < shared && s.above[i]?.toLowerCase() === first[i]!.toLowerCase()) i++;
+    shared = i;
+  }
+  const byPath = new Map<string, SetInfo[]>();
+  for (const s of sets) {
+    const at = s.above.slice(shared).join(" / ");
+    byPath.set(at, [...(byPath.get(at) ?? []), s]);
+  }
+  return [...byPath]
+    .sort(([a], [b]) => inNameOrder(a, b))
+    .map(([at, group]) => {
+      // Folders made by hand read in name order, as a file manager lists
+      // them; a downloaded playlist keeps its newest-first place.
+      const byHand = group.every((s) => s.tracks.every((t) => t.source === "local"));
+      const name = [tab, at].filter(Boolean).join(" / ");
+      return {
+        title: name ? `${name}  ${ICON.dot}  ${group.length}` : undefined,
+        items: (byHand ? [...group].sort((a, b) => inNameOrder(a.name, b.name)) : group).map(
+          toSetItem,
+        ),
+      };
+    });
+}
 
 /**
  * Browse the library by set (playlist / likes collection) instead of as one
@@ -129,6 +169,7 @@ export function Playlists() {
           source: src,
           owner: t.owner,
           name: t.playlist ?? "Other",
+          above: foldersAbove(t.filePath, config.libraryDir),
           tracks: [],
         };
         byKey.set(key, s);
@@ -152,7 +193,8 @@ export function Playlists() {
   const searching = q.trim().length > 0;
   const filteredSets = useMemo(() => {
     if (!searching) return sets;
-    return fuzzyFilter(q, sets, (s) => [s.name, s.owner]);
+    // The folders above count too: they head the groups the user searches.
+    return fuzzyFilter(q, sets, (s) => [s.name, s.owner, ...s.above]);
   }, [sets, searching, q]);
 
   // Tabs that hold a set, in the library's tab order; here counts are sets.
@@ -415,22 +457,23 @@ export function Playlists() {
     [library],
   );
 
-  // Sets-view rows, grouped by source unless a search or tab narrows the view.
+  // Sets-view rows. Under All every tab gets its groups, then the sets that
+  // have no tab (with no tabs at all, nothing to tell them apart from);
+  // inside a tab the folders above each playlist are the groups. A search
+  // lists its matches flat.
   const setGroups = useMemo<SongGroup[]>(() => {
-    if (searching || filter !== "all") {
-      return [{ items: visibleSets.map(toSetItem) }];
-    }
-    // Every tab gets its group, then the sets that have no tab.
-    const groups = [...presentSources, OTHER]
-      .map((src) => {
-        const inSrc = visibleSets.filter((s) => s.source === src);
-        return {
-          title: `${cats.label(src)}  ${ICON.dot}  ${inSrc.length}`,
-          items: inSrc.map(toSetItem),
-        };
-      })
-      .filter((g) => g.items.length > 0);
-    return groups.length > 1 ? groups : [{ items: visibleSets.map(toSetItem) }];
+    if (searching) return [{ items: visibleSets.map(toSetItem) }];
+    const groups =
+      filter === "all" && presentSources.length > 0
+        ? [...presentSources, OTHER].flatMap((src) =>
+            folderGroups(
+              visibleSets.filter((s) => s.source === src),
+              cats.label(src),
+            ),
+          )
+        : folderGroups(visibleSets);
+    // A lone group needs no title, but keeps its order.
+    return groups.length > 1 ? groups : [{ items: groups[0]?.items ?? [] }];
   }, [searching, filter, presentSources, visibleSets, cats]);
 
   const handleSetDelete = useCallback(
@@ -488,7 +531,7 @@ export function Playlists() {
     const subtitle = [
       `${n} song${n === 1 ? "" : "s"}`,
       formatRuntime(totalSec),
-      cats.label(active.source),
+      active.source === OTHER ? "" : cats.label(active.source),
     ]
       .filter(Boolean)
       .join(`  ${ICON.dot}  `);

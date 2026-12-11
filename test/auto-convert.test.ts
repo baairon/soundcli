@@ -104,6 +104,14 @@ describe("parseRule", () => {
     expect(parseRule("doc=m4a", "m4a")).toBeNull();
     expect(parseRule("flac=", "m4a")).toBeNull();
   });
+
+  it("reads a rule written with spaces around the =", () => {
+    expect(parseRule("FLAC = m4a", "mp3")).toEqual({ from: ".flac", to: { ext: "m4a" } });
+    expect(parseRule("ogg =mp3 -af volume=0.8", "m4a")).toEqual({
+      from: ".ogg",
+      to: { ext: "mp3", audio: ["-af", "volume=0.8"] },
+    });
+  });
 });
 
 /** Each group as "type: files". */
@@ -243,9 +251,9 @@ describe("autoConvertAdded", () => {
       },
       changed: [],
     }));
-    expect(await autoConvertAdded({ library, config })).toBeNull();
+    expect(await autoConvertAdded({ library, config })).toBe("1 added song could not be converted");
     expect(convertMock).toHaveBeenCalledTimes(1);
-    await autoConvertAdded({ library, config });
+    expect(await autoConvertAdded({ library, config })).toBeNull();
     expect(convertMock).toHaveBeenCalledTimes(1);
   });
 });

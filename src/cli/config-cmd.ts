@@ -1,6 +1,6 @@
 // `sndcli config`: read and change settings from a shell. Every write goes
 // through patchConfig, so this command and an open dashboard never undo each
-// other. A dashboard that is open picks a change up the next time it starts.
+// other. A dashboard that is open picks a change up at its next rescan.
 
 import path from "node:path";
 import {
@@ -14,6 +14,7 @@ import { configFile, defaultLibraryDir } from "../config/paths";
 import { parseRule } from "../library/auto-convert";
 import { parseTabRule } from "../library/categories";
 import { persistableHandle } from "../sources/persist-handle";
+import { expandTilde } from "../util/format";
 import { AUDIO_FORMATS, DEFAULT_AUDIO_FORMAT } from "../ytdlp/args";
 import type { CliCommand } from "./args";
 
@@ -161,8 +162,9 @@ export function parseSetting(def: Setting, raw: string[]): Parsed {
         : { ok: false, why: `${def.key} is one of ${def.values!.join(", ")}` };
     }
     case "path":
-      // Explorer's "Copy as path" wraps the path in quotes.
-      return { ok: true, value: path.resolve(w.replace(/^"(.*)"$/, "$1")) };
+      // Explorer's "Copy as path" wraps the path in quotes, and PowerShell
+      // and cmd pass a ~ on as it is.
+      return { ok: true, value: path.resolve(expandTilde(w.replace(/^"(.*)"$/, "$1"))) };
     case "handle": {
       const h = persistableHandle(def.source!, w);
       return h === undefined
@@ -187,6 +189,7 @@ export interface ConfigDeps {
 }
 
 const EXIT_OK = 0;
+const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
 
 export async function runConfig(
@@ -197,13 +200,23 @@ export async function runConfig(
     note: (line) => process.stderr.write(`${line}\n`),
   },
 ): Promise<number> {
+  try {
+    return await configure(cmd, deps);
+  } catch (e) {
+    // A file a hand edit broke, or one that could not be written.
+    deps.note(`soundcli: ${e instanceof Error ? e.message : String(e)}`);
+    return EXIT_FAILED;
+  }
+}
+
+async function configure(cmd: ConfigCommand, deps: ConfigDeps): Promise<number> {
   if (cmd.action === "path") {
     deps.out(deps.file);
     return EXIT_OK;
   }
 
   if (cmd.action === "list") {
-    const config = await loadConfig(deps.file);
+    const config = await loadConfig(deps.file, true);
     for (const def of SETTINGS) {
       const value = config[def.key] ?? def.default;
       if (cmd.json) {
@@ -241,7 +254,7 @@ export async function runConfig(
   }
 
   if (cmd.action === "get") {
-    const value = (await loadConfig(deps.file))[def.key] ?? def.default;
+    const value = (await loadConfig(deps.file, true))[def.key] ?? def.default;
     if (cmd.json) deps.out(JSON.stringify(value ?? null));
     else if (Array.isArray(value)) for (const v of value) deps.out(String(v));
     else if (value !== undefined) deps.out(String(value));

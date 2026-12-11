@@ -19,6 +19,12 @@ const TITLE_POP = "\x1b[23;0t";
 // rejections and keep playing; writing to stderr would corrupt the Ink render.
 process.on("unhandledRejection", () => {});
 
+// A reader that has seen enough (`sndcli library | head`) closes the pipe:
+// the rest of the output has nowhere to go, and that is not a failure.
+process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code !== "EPIPE") throw err;
+});
+
 // A truly-uncaught sync error is fatal, but at least leave the terminal usable
 // (restore the normal screen) instead of a garbled alternate buffer.
 process.on("uncaughtException", (err) => {

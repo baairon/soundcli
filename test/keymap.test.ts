@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { footerHints, sectionForDigit } from "../src/ui/keymap";
+import { HELP_GROUPS, footerHints, sectionForDigit } from "../src/ui/keymap";
+
+describe("HELP_GROUPS", () => {
+  it("lists every browsing key the footer shows, so a short terminal loses none", () => {
+    const navigate = HELP_GROUPS.find((g) => g.title === "Navigate")!.hints.map((h) => h.keys);
+    for (const section of ["library", "playlists", "history"] as const) {
+      for (const h of footerHints("content", section)) {
+        if (h.keys !== "?") expect(navigate).toContain(h.keys);
+      }
+    }
+  });
+});
 
 describe("sectionForDigit", () => {
   it("maps 1-5 to the sidebar's display order", () => {

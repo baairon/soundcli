@@ -98,6 +98,11 @@ export class Playback extends EventEmitter {
   private backStack: number[] = [];
   /** True while prev() replays a popped entry, so it isn't pushed back. */
   private popping = false;
+  /**
+   * The library's entry for a song as it is now: a convert may have moved
+   * its file since the list it plays from was made.
+   */
+  live: (t: Track) => Track = (t) => t;
 
   constructor(mpvPath: string | null, opener: Opener = defaultOpener) {
     super();
@@ -235,6 +240,7 @@ export class Playback extends EventEmitter {
   }
 
   async play(track: Track, list: Track[] = [track], index = -1, startPaused = false): Promise<void> {
+    track = this.live(track);
     const idx = index >= 0 ? index : list.findIndex((t) => t.id === track.id);
     const safeIdx = idx < 0 ? 0 : idx;
     // A continuation of the same list (e.g. from next()/prev()) keeps the

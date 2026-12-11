@@ -69,6 +69,7 @@ describe("parseCliArgs config", () => {
     });
     expect(parseCliArgs(["library", "--json"])).toEqual({ kind: "library", json: true });
     expect(parseCliArgs(["library", "nope"])).toMatchObject({ kind: "invalid", in: "library" });
+    expect(parseCliArgs(["library", "--help"])).toEqual({ kind: "help" });
   });
 
   it("rejects an unknown action or a missing key as a usage error", () => {
@@ -104,6 +105,13 @@ describe("parseSetting", () => {
   it("needs a value, and one value for a scalar", () => {
     expect(parseSetting(def("audioFormat"), []).ok).toBe(false);
     expect(parseSetting(def("audioFormat"), ["m4a", "mp3"]).ok).toBe(false);
+  });
+
+  it("reads a ~ the shell left alone as the home folder", () => {
+    expect(parseSetting(def("libraryDir"), ["~/Music/Lumen"])).toEqual({
+      ok: true,
+      value: path.join(os.homedir(), "Music", "Lumen"),
+    });
   });
 });
 
@@ -159,6 +167,22 @@ describe("loadConfig", () => {
     const cfg = await loadConfig(file);
     expect(cfg.libraryDir).toBe(dir);
     expect([cfg.tabOrder, cfg.convertRules, cfg.parallelDownloads]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("reads a file saved with a byte order mark", async () => {
+    await fs.writeFile(file, `\uFEFF${JSON.stringify({ libraryDir: dir, soundcloudHandle: "lumen" })}`);
+    expect((await loadConfig(file)).soundcloudHandle).toBe("lumen");
+  });
+
+  it("leaves a file that will not parse alone and says so", async () => {
+    const broken = `{ "libraryDir": "${dir.replace(/\\/g, "\\\\")}", "soundcloudHandle": "lumen",, }`;
+    await fs.writeFile(file, broken);
+    expect(await runConfig(cmd("set", "audioFormat", "mp3"), deps)).toBe(1);
+    expect(await runConfig(cmd(), deps)).toBe(1);
+    expect(notes[0]).toContain("is not valid JSON");
+    expect(out).toEqual([]);
+    expect(await fs.readFile(file, "utf8")).toBe(broken);
+    expect(await runConfig(cmd("path"), deps)).toBe(0);
   });
 });
 

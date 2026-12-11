@@ -1,5 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { promises as fs, readFileSync, rmSync } from "node:fs";
+import { promises as fs, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+
+// Spied on, so a test can refuse the rename or fill the disk.
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...real,
+    renameSync: vi.fn(real.renameSync),
+    writeFileSync: vi.fn(real.writeFileSync),
+  };
+});
 
 // The index file is a constant, so the suite points it at a temp folder: no
 // test here may write the user's own library.
@@ -39,6 +49,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(renameSync).mockReset();
+  vi.mocked(writeFileSync).mockReset();
 });
 
 describe("Library, writing its index", () => {
@@ -79,19 +91,30 @@ describe("Library, writing its index", () => {
     expect(onDisk()).toEqual(["youtube:a", "youtube:b"]);
   });
 
-  it("still writes at quit, in place, when the copy beside the index cannot be used", async () => {
+  it("still writes at quit, in place, when the rename is refused", async () => {
     // As when Windows refuses the rename because a scanner has the file open.
-    const blocked = `${tmp.file}.quit.tmp`;
-    await fs.mkdir(blocked);
-    await fs.writeFile(`${blocked}/in-the-way`, "");
-    try {
-      const library = await Library.load();
-      await library.upsert(track("a"));
-      library.flushSync();
-      expect(onDisk()).toEqual(["youtube:a"]);
-    } finally {
-      rmSync(blocked, { recursive: true, force: true });
-    }
+    vi.mocked(renameSync).mockImplementation(() => {
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    });
+    const library = await Library.load();
+    await library.upsert(track("a"));
+    library.flushSync();
+    expect(onDisk()).toEqual(["youtube:a"]);
+  });
+
+  it("leaves the index whole at quit when the disk is full", async () => {
+    const library = await Library.load();
+    await library.upsert(track("a"));
+    library.flushSync();
+    await library.upsert(track("b"));
+    // Part of the text lands, then the disk has no room for the rest.
+    const real = (await vi.importActual<typeof import("node:fs")>("node:fs")).writeFileSync;
+    vi.mocked(writeFileSync).mockImplementation((file, text) => {
+      real(file, String(text).slice(0, 12));
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    });
+    library.flushSync();
+    expect(onDisk()).toEqual(["youtube:a"]);
   });
 
   it("keeps writing after one write fails", async () => {

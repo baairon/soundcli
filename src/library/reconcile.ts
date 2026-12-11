@@ -103,6 +103,22 @@ export async function reconcileLibrary(
   libraryDir?: string,
   readFile: (file: string) => Promise<FileFacts | null> = readAudioFile,
 ): Promise<ReconcileResult> {
+  // No music folder at all is a drive that is not plugged in, or a share that
+  // is not mounted. Every song would read as gone: the index would be emptied,
+  // and each one adopted back as a hand-added file once the folder returns.
+  if (
+    libraryDir &&
+    !(await fs.stat(libraryDir).then((s) => s.isDirectory(), () => false))
+  ) {
+    return {
+      prunedMissing: 0,
+      mergedDuplicates: 0,
+      deletedFiles: 0,
+      relinked: 0,
+      adopted: 0,
+      healedOwners: 0,
+    };
+  }
   let prunedMissing = 0;
   let mergedDuplicates = 0;
   let deletedFiles = 0;
@@ -243,7 +259,12 @@ export async function reconcileLibrary(
         .map((t) => pathKey(t.filePath)),
     );
     for (const t of library.all()) {
-      if (t.source === "local" && downloadPaths.has(pathKey(t.filePath))) {
+      if (
+        t.source === "local" &&
+        (downloadPaths.has(pathKey(t.filePath)) ||
+          // A Mac's "._" twin, adopted before the walk knew to skip them.
+          path.basename(t.filePath).startsWith("._"))
+      ) {
         await library.remove(t.id);
       }
     }
@@ -317,6 +338,9 @@ export async function reconcileLibrary(
               }
             : {}),
         });
+        // Kept as it goes: a big folder's first read takes minutes, and a
+        // quit before the end would otherwise start it over next time.
+        if (read.length >= 250) await library.upsertMany(read.splice(0));
       }
     }),
   );

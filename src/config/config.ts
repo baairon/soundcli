@@ -78,7 +78,12 @@ export const defaultConfig: Config = {
   audioFormat: DEFAULT_AUDIO_FORMAT,
 };
 
-export async function loadConfig(file: string = configFile): Promise<Config> {
+/**
+ * `strict` refuses a file that is there but will not parse, instead of
+ * answering with the defaults: whatever writes the config or reports on it
+ * must not take the defaults for the user's settings.
+ */
+export async function loadConfig(file: string = configFile, strict = false): Promise<Config> {
   let raw: string;
   try {
     raw = await fs.readFile(file, "utf8");
@@ -89,7 +94,8 @@ export async function loadConfig(file: string = configFile): Promise<Config> {
     return { ...defaultConfig, libraryDir: await resolveDefaultLibraryDir() };
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<Config>;
+    // Notepad and PowerShell 5.1 can start the file with a byte order mark.
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Partial<Config>;
     const cfg = { ...defaultConfig, ...parsed };
     if (!cfg.spotifyHandle && parsed.spotifyProfile) {
       const ref = parseSpotifyInput(parsed.spotifyProfile);
@@ -98,7 +104,11 @@ export async function loadConfig(file: string = configFile): Promise<Config> {
       }
     }
     return dropMalformed(stripDeprecatedConfig(cfg));
-  } catch {
+  } catch (e) {
+    if (strict && raw.trim() !== "") {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Error(`${file} is not valid JSON (${why}): fix it, or delete it to start over`);
+    }
     return { ...defaultConfig };
   }
 }
@@ -128,14 +138,15 @@ let patching: Promise<unknown> = Promise.resolve();
 /**
  * Change the config as it is on disk now, not as this process last read it.
  * The dashboard and `sndcli config` both write here, so a setting changed by
- * one is never put back by the other's next save.
+ * one is never put back by the other's next save. A file a hand edit broke
+ * is left as it is, rather than replaced by the defaults.
  */
 export function patchConfig(
   change: (current: Config) => Config,
   file: string = configFile,
 ): Promise<Config> {
   const next = patching.then(async () => {
-    const updated = change(await loadConfig(file));
+    const updated = change(await loadConfig(file, true));
     await saveConfig(updated, file);
     return updated;
   });

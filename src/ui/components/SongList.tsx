@@ -175,9 +175,13 @@ export function SongList({
     <Box flexDirection="column">
       {visible.map((r, i) => {
         if (r.kind === "header") {
+          // One line like every row, cut in the middle so a long folder path
+          // keeps its last folder and its count.
           return (
             <Box key={`h-${start + i}`}>
-              <Text color={COLOR.alt}>{r.title}</Text>
+              <Text color={COLOR.alt} wrap="truncate-middle">
+                {r.title}
+              </Text>
             </Box>
           );
         }
