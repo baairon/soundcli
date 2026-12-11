@@ -149,10 +149,12 @@ export async function convertLibrary(
   to: AudioFormat | Recipe,
   opts: {
     onProgress?: (p: ConvertProgress) => void;
+    /** Each song as it lands, for a caller that writes it back at once. */
+    onConverted?: (track: Track) => Promise<void>;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ result: ConvertResult; changed: Track[] }> {
-  const { onProgress, signal } = opts;
+  const { onProgress, onConverted, signal } = opts;
   const recipe: Recipe = typeof to === "string" ? { ext: to } : to;
   // Filtered here as well as by the caller: this is the module's own rule, and
   // it keeps a song that is already right from being re-encoded onto itself.
@@ -216,7 +218,9 @@ export async function convertLibrary(
         (s) => s.size,
         () => undefined,
       );
-      changed.push({ ...track, filePath: target, fileSize: size, lossless });
+      const next = { ...track, filePath: target, fileSize: size, lossless };
+      await onConverted?.(next);
+      changed.push(next);
       result.converted++;
     } catch (e) {
       await fs.rm(temp, { force: true }).catch(() => {});

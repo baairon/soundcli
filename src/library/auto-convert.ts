@@ -82,6 +82,13 @@ const failed = new Set<string>();
 let running = false;
 
 /**
+ * True while a run is going. A rescan waits for it: between a song's new
+ * file landing and its entry being written, the rescan would drop the entry
+ * and adopt the file as another song.
+ */
+export const converting = (): boolean => running;
+
+/**
  * Convert what is due and return the line to show for it, or null when
  * nothing was converted. A track keeps its id, so its play history stays.
  * Does nothing while a run is going or downloads are in flight; the next
@@ -100,8 +107,12 @@ export async function autoConvertAdded(deps: AutoConvertDeps): Promise<string | 
     await deps.ensureTools?.();
     let n = 0;
     for (const { to, tracks } of due) {
-      const { result, changed } = await convertLibrary(tracks, to, { signal: deps.signal });
-      if (changed.length > 0) await deps.library.upsertMany(changed);
+      const { result } = await convertLibrary(tracks, to, {
+        signal: deps.signal,
+        // Written as each song lands, so the list stays playable through a
+        // long run and a quit in the middle of one loses nothing.
+        onConverted: (t) => deps.library.upsertMany([t]),
+      });
       // An ffmpeg without the encoder fails every file the same way.
       const bad = result.missingEncoder ? tracks.map((t) => t.filePath) : result.failed;
       for (const file of bad) failed.add(file);

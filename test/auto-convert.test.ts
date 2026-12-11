@@ -10,12 +10,19 @@ vi.mock("../src/library/convert", async (original) => ({
   convertLibrary: (...args: unknown[]) => convertMock(...args),
 }));
 
-import { autoConvertAdded, dueForConversion, parseRule } from "../src/library/auto-convert";
+import {
+  autoConvertAdded,
+  converting,
+  dueForConversion,
+  parseRule,
+} from "../src/library/auto-convert";
 import { needsConversion, targetPath, type Recipe } from "../src/library/convert";
 import { reconcileLibrary } from "../src/library/reconcile";
 import { defaultConfig, type Config } from "../src/config/config";
 import type { Library } from "../src/library/library";
 import type { Track } from "../src/library/types";
+
+type ConvertOpts = { onConverted?: (t: Track) => Promise<void> };
 
 let dir: string;
 let config: Config;
@@ -25,13 +32,14 @@ beforeEach(async () => {
   config = { ...defaultConfig, libraryDir: dir, audioFormat: "m4a", convertRules: ["mp3"] };
   // Writes the target and removes the original, as a real run does.
   convertMock.mockReset();
-  convertMock.mockImplementation(async (tracks: Track[], to: Recipe) => {
+  convertMock.mockImplementation(async (tracks: Track[], to: Recipe, opts: ConvertOpts) => {
     const changed: Track[] = [];
     for (const t of tracks) {
       const target = targetPath(t.filePath, to.ext);
       await fs.writeFile(target, "converted");
       await fs.rm(t.filePath, { force: true });
       changed.push({ ...t, filePath: target });
+      await opts.onConverted?.(changed.at(-1)!);
     }
     return {
       result: { converted: changed.length, failed: [], stopped: false, missingEncoder: false },
@@ -160,6 +168,38 @@ describe("autoConvertAdded", () => {
     // The next rescan sees the converted file as the same song.
     expect((await reconcileLibrary(library, new Map(), dir, readFile)).adopted).toBe(0);
     expect(library.all()).toHaveLength(1);
+  });
+
+  it("keeps one entry per song when a rescan lands in the middle of a run", async () => {
+    await fs.writeFile(path.join(dir, "a.mp3"), "mp3");
+    await fs.writeFile(path.join(dir, "b.mp3"), "mp3");
+    const library = fakeLibrary();
+    const readFile = async () => ({ durationSec: 60 });
+    await reconcileLibrary(library, new Map(), dir, readFile);
+    const ids = library.all().map((t) => t.id).sort();
+
+    // The first song lands, then a rescan runs before the second is done.
+    convertMock.mockImplementation(async (tracks: Track[], to: Recipe, opts: ConvertOpts) => {
+      for (const [i, t] of tracks.entries()) {
+        const target = targetPath(t.filePath, to.ext);
+        await fs.writeFile(target, "converted");
+        await fs.rm(t.filePath, { force: true });
+        await opts.onConverted?.({ ...t, filePath: target });
+        if (i === 0) {
+          expect(converting()).toBe(true);
+          await reconcileLibrary(library, new Map(), dir, readFile);
+        }
+      }
+      return {
+        result: { converted: tracks.length, failed: [], stopped: false, missingEncoder: false },
+        changed: [],
+      };
+    });
+
+    expect(await autoConvertAdded({ library, config })).toBe("Converted 2 added songs");
+    expect(converting()).toBe(false);
+    expect(library.all().map((t) => t.id).sort()).toEqual(ids);
+    expect(library.all().map((t) => path.basename(t.filePath)).sort()).toEqual(["a.m4a", "b.m4a"]);
   });
 
   it("gives every type without a rule of its own to a * rule", () => {

@@ -126,6 +126,28 @@ describe("convertLibrary", () => {
     expect(own.changed[0]!.lossless).toBeUndefined();
   });
 
+  it("hands each song over as it lands, before the next one starts", async () => {
+    const one = await place(track("Song One", "mp3"));
+    const two = await place(track("Song Two", "mp3"));
+    const landed: string[] = [];
+    const seenAtStart: number[] = [];
+    vi.mocked(execa).mockImplementation((async (_bin: string, args: string[]) => {
+      seenAtStart.push(landed.length);
+      await fs.writeFile(args[args.length - 1]!, "converted");
+      return {} as never;
+    }) as never);
+
+    await convertLibrary([one, two], "m4a", {
+      onConverted: async (t) => {
+        landed.push(path.basename(t.filePath));
+      },
+    });
+
+    expect(landed).toEqual(["Song One.m4a", "Song Two.m4a"]);
+    // The first song was handed over before ffmpeg started on the second.
+    expect(seenAtStart).toEqual([0, 1]);
+  });
+
   it("keeps the original, and no copy, when the original cannot be removed", async () => {
     const t = await place(track("Song One", "m4a"));
     // Windows refuses to delete a song the player has open.

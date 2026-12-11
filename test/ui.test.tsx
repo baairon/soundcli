@@ -22,6 +22,7 @@ import { Settings } from "../src/ui/sections/Settings";
 import { ICON } from "../src/ui/theme";
 import { Sidebar } from "../src/ui/components/Sidebar";
 import { SongList } from "../src/ui/components/SongList";
+import { tabWindow } from "../src/ui/components/SourceTabs";
 import { TextField } from "../src/ui/components/TextField";
 import { NowPlayingBar } from "../src/ui/components/NowPlayingBar";
 import { HelpOverlay } from "../src/ui/components/HelpOverlay";
@@ -161,6 +162,59 @@ describe("single-page sections render", () => {
     expect(frameWith(["DJ Sets=folder:DJ Sets", "FLAC=folder:FLAC"])).toMatch(
       /All 3\s+YouTube 1\s+DJ Sets 1\s+FLAC 1/,
     );
+  });
+
+  it("scrolls the tab bar sideways instead of wrapping it", async () => {
+    // Six tabs of 10 columns each, 3 between them: 75 in all.
+    const widths = [10, 10, 10, 10, 10, 10];
+    expect(tabWindow(widths, 0, 80)).toEqual({ start: 0, end: 5 });
+    // In 40 columns three fit beside the mark for more on the right.
+    expect(tabWindow(widths, 0, 40)).toEqual({ start: 0, end: 2 });
+    // The bar stays put while the active tab is in view,
+    expect(tabWindow(widths, 2, 40, 0)).toEqual({ start: 0, end: 2 });
+    // moves only as far as it must when it is not (a mark on each side now),
+    expect(tabWindow(widths, 3, 40, 0)).toEqual({ start: 1, end: 3 });
+    expect(tabWindow(widths, 5, 40, 1)).toEqual({ start: 3, end: 5 });
+    // and comes back with it.
+    expect(tabWindow(widths, 2, 40, 3)).toEqual({ start: 2, end: 4 });
+    expect(tabWindow(widths, 0, 40, 3)).toEqual({ start: 0, end: 2 });
+
+    const root = path.join(os.tmpdir(), "lib-wide");
+    const names = ["Night Drive", "Glass Hours", "Salt Lines", "Zebra Tapes", "Ember", "Static"];
+    const library = makeFakeLibrary(
+      names.map((name, i) => ({
+        id: `local:${i}`,
+        source: "local" as const,
+        sourceTrackId: String(i),
+        title: `Song ${i}`,
+        filePath: path.join(root, name, `${i}.m4a`),
+        addedAt: new Date(2026, 0, 1 + i).toISOString(),
+      })),
+    );
+    const tabRules = names.map((name) => `${name}=folder:${name}`);
+    const { lastFrame, stdin } = render(
+      wrap(
+        <LibrarySection />,
+        makeStore({
+          region: "content",
+          config: { ...defaultConfig, libraryDir: root, tabRules },
+          library,
+        }),
+      ),
+    );
+    const bar = () =>
+      (lastFrame() ?? "")
+        .split("\n")
+        .map((l) => l.trim())
+        .find((l) => l.startsWith("All 6") || l.startsWith("‹"));
+
+    // One row in the 48 columns the pane has: every tab that fits whole, its
+    // count intact, and a mark for the rest.
+    expect(bar()).toBe("All 6   Ember 1   Glass Hours 1 ›");
+    // Stepping back from All goes to the last tab, and the bar scrolls to it.
+    stdin.write("[");
+    await tick();
+    expect(bar()).toBe("‹ Salt Lines 1   Static 1   Zebra Tapes 1");
   });
 
   it("sidebar lists the familiar music-app sections", () => {

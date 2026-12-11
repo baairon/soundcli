@@ -20,7 +20,7 @@ import { TICK_MS } from "../cli/instance";
 import { Library as LibraryStore } from "../library/library";
 import { migrateOwnerLayout } from "../library/migrate";
 import { reconcileLibrary } from "../library/reconcile";
-import { autoConvertAdded } from "../library/auto-convert";
+import { autoConvertAdded, converting } from "../library/auto-convert";
 import { legacyArchiveFile } from "../config/paths";
 import type { Track } from "../library/types";
 import { Playback, type PlaybackState } from "../player/playback";
@@ -419,7 +419,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
   const lastReconcile = useRef(0);
   const runReconcile = useCallback(() => {
     const library = boot?.library;
-    if (!library || reconciling.current) return;
+    if (!library || reconciling.current || converting()) return;
     if (Date.now() - lastReconcile.current < 5_000) return;
     reconciling.current = true;
     // A fresh cache per run so the missing-check and prune passes share stats
