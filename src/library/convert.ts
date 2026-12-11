@@ -19,14 +19,23 @@ const ENCODER: Record<AudioFormat, string[]> = {
 };
 
 /**
+ * What a conversion makes: the file extension, and ffmpeg's audio options for
+ * it. Without options soundcli's own apply (see `audioFor`).
+ */
+export interface Recipe {
+  ext: string;
+  audio?: string[];
+}
+
+/**
  * Cover art rides along for m4a and mp3, which both carry an embedded picture
  * stream. Opus keeps art in a metadata block ffmpeg cannot fill from an mjpeg
- * stream, so that conversion drops the video stream instead of failing on it.
+ * stream, so that conversion (like any type not listed) drops the video
+ * stream instead of failing on it.
  */
-const ART: Record<AudioFormat, string[]> = {
+const ART: Record<string, string[]> = {
   m4a: ["-c:v", "copy"],
   mp3: ["-c:v", "copy"],
-  opus: ["-vn"],
 };
 
 /**
@@ -34,24 +43,44 @@ const ART: Record<AudioFormat, string[]> = {
  * the file extension, and the temp file deliberately ends in `.tmp` so that a
  * leftover from a crash is invisible to the library walk (which only sees the
  * extensions in AUDIO_EXTS). Naming the muxer is what lets it keep that
- * extension.
+ * extension. Every other muxer is named after its extension.
  */
-const MUXER: Record<AudioFormat, string> = {
+const MUXER: Record<string, string> = {
   m4a: "ipod",
-  mp3: "mp3",
-  opus: "opus",
+  aac: "adts",
 };
 
 /** Same folder, same name, new extension: the library's layout never moves. */
-export function targetPath(filePath: string, format: AudioFormat): string {
+export function targetPath(filePath: string, format: string): string {
   const dir = path.dirname(filePath);
   const stem = path.basename(filePath, path.extname(filePath));
   return path.join(dir, `${stem}.${format}`);
 }
 
-/** True when this track is not already in the target format. */
-export function needsConversion(track: Track, format: AudioFormat): boolean {
-  return path.extname(track.filePath).toLowerCase() !== `.${format}`;
+/**
+ * ffmpeg's audio options for one song, and whether what they make is
+ * lossless: the recipe's own, else soundcli's. A lossless song that becomes
+ * m4a stays lossless, as Apple Lossless; mp3 and opus have no lossless form,
+ * so there it becomes what was asked for. `lossless` is left unset where
+ * soundcli did not choose the codec, and the rescan reads the new file.
+ */
+function audioFor(recipe: Recipe, track: Track): { audio: string[]; lossless?: boolean } {
+  if (recipe.audio) return { audio: recipe.audio };
+  if (recipe.ext === "m4a" && track.lossless) return { audio: ["-c:a", "alac"], lossless: true };
+  const own = ENCODER[recipe.ext as AudioFormat];
+  if (!own) return { audio: [] };
+  // A download never says whether it is lossless; a song that did is lossy now.
+  return { audio: own, lossless: track.lossless === undefined ? undefined : false };
+}
+
+/**
+ * True when this track can be converted to `ext` now: it is not in that
+ * format already, and a hand-added song has been read, because what it
+ * becomes depends on whether it is lossless.
+ */
+export function needsConversion(track: Track, ext: string): boolean {
+  if (track.source === "local" && track.lossless === undefined) return false;
+  return path.extname(track.filePath).toLowerCase() !== `.${ext}`;
 }
 
 export interface ConvertProgress {
@@ -101,7 +130,8 @@ async function logFailure(filePath: string, detail: string): Promise<void> {
 }
 
 /**
- * Re-encode a library into one format, in place.
+ * Re-encode a library into one format, or the given tracks by a recipe, in
+ * place.
  *
  * Every file is replaced where it already lives, so the
  * `<Source>/<owner>/<playlist>/` layout survives and no second copy of the
@@ -116,16 +146,17 @@ async function logFailure(filePath: string, detail: string): Promise<void> {
  */
 export async function convertLibrary(
   tracks: readonly Track[],
-  format: AudioFormat,
+  to: AudioFormat | Recipe,
   opts: {
     onProgress?: (p: ConvertProgress) => void;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ result: ConvertResult; changed: Track[] }> {
   const { onProgress, signal } = opts;
+  const recipe: Recipe = typeof to === "string" ? { ext: to } : to;
   // Filtered here as well as by the caller: this is the module's own rule, and
   // it keeps a song that is already right from being re-encoded onto itself.
-  const pending = tracks.filter((t) => needsConversion(t, format));
+  const pending = tracks.filter((t) => needsConversion(t, recipe.ext));
   const result: ConvertResult = {
     converted: 0,
     failed: [],
@@ -146,8 +177,9 @@ export async function convertLibrary(
       total,
     });
 
-    const target = targetPath(track.filePath, format);
+    const target = targetPath(track.filePath, recipe.ext);
     const temp = `${target}.tmp`;
+    const { audio, lossless } = audioFor(recipe, track);
     try {
       await execa(
         resolvedFfmpegPath(),
@@ -159,10 +191,10 @@ export async function convertLibrary(
           track.filePath,
           "-map_metadata",
           "0",
-          ...ART[format],
-          ...ENCODER[format],
+          ...(ART[recipe.ext] ?? ["-vn"]),
+          ...audio,
           "-f",
-          MUXER[format],
+          MUXER[recipe.ext] ?? recipe.ext,
           temp,
         ],
         { cancelSignal: signal },
@@ -170,13 +202,21 @@ export async function convertLibrary(
       // Only now is it safe to disturb what the user already has.
       await fs.rename(temp, target);
       if (target !== track.filePath) {
-        await fs.rm(track.filePath, { force: true });
+        try {
+          await fs.rm(track.filePath, { force: true });
+        } catch (e) {
+          // The original is in use (Windows will not delete a song that is
+          // playing), so it stays the song and the copy goes: two files
+          // would come back from the next rescan as two songs.
+          await fs.rm(target, { force: true }).catch(() => {});
+          throw e;
+        }
       }
       const size = await fs.stat(target).then(
         (s) => s.size,
         () => undefined,
       );
-      changed.push({ ...track, filePath: target, fileSize: size });
+      changed.push({ ...track, filePath: target, fileSize: size, lossless });
       result.converted++;
     } catch (e) {
       await fs.rm(temp, { force: true }).catch(() => {});

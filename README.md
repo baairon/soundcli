@@ -34,6 +34,8 @@ Every track downloads at the best quality its source streams in your library's f
 
 It never downloads the same song twice, and if you close it mid-download, it picks up where it left off next time. A song that can't be downloaded (removed, private, copy-protected) is remembered and left alone instead of failing again on every run. Press `F` in Downloads to try those again. Long YouTube playlists download at a steady pace rather than all at once, because YouTube blocks downloads that come too fast. Once a track is saved, it's there for good. You can rename tracks and playlists directly from the interface to keep everything tidy.
 
+Your library opens with four tabs: All, YouTube, SoundCloud and Spotify. Music you add to the folder yourself shows up the next time you open it. You can make tabs of your own, or have soundcli convert what you add: `npx sndcli --help` shows how.
+
 ## Playing it back
 
 Everything runs from the keyboard, with controls that are quick to pick up. Press `?` anytime for the full list of keys. The bar along the bottom of the screen only shows the few that matter right now, so there's nothing to memorize.

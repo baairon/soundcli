@@ -131,6 +131,38 @@ describe("single-page sections render", () => {
     expect(row).toMatch(/Spotify handle\s+@spotify/);
   });
 
+  it("library shows the platform tabs, and a tab for each rule", () => {
+    const root = path.join(os.tmpdir(), "lib-tabs");
+    const at = (id: string, ...segs: string[]): Track => ({
+      id: `local:${id}`,
+      source: "local",
+      sourceTrackId: id,
+      title: `Song ${id}`,
+      filePath: path.join(root, ...segs),
+      addedAt: new Date(2026, 0, 1).toISOString(),
+    });
+    const library = makeFakeLibrary([
+      at("a", "DJ Sets", "Night", "a.mp3"),
+      at("b", "FLAC", "b.flac"),
+      at("c", "YouTube", "Chill", "c.m4a"),
+    ]);
+    const frameWith = (tabRules?: string[]) =>
+      render(
+        wrap(
+          <LibrarySection />,
+          makeStore({ config: { ...defaultConfig, libraryDir: root, tabRules }, library }),
+        ),
+      ).lastFrame() ?? "";
+
+    // Hand-added songs get no tab of their own: they are under All.
+    const plain = frameWith();
+    expect(plain).toMatch(/All 3\s+YouTube 1/);
+    expect(plain).not.toMatch(/Local \d|Links \d|DJ Sets \d/);
+    expect(frameWith(["DJ Sets=folder:DJ Sets", "FLAC=folder:FLAC"])).toMatch(
+      /All 3\s+YouTube 1\s+DJ Sets 1\s+FLAC 1/,
+    );
+  });
+
   it("sidebar lists the familiar music-app sections", () => {
     const { lastFrame } = render(
       wrap(<Sidebar />, makeStore({ region: "sidebar" })),

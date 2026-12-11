@@ -260,6 +260,66 @@ describe("reconcileLibrary", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("reads a hand-added file once: its length, its tags and whether it is lossless", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-read-"));
+    const at = (name: string) => path.join(dir, "Glass Hours", name);
+    const rip = at("02. Ember.flac");
+    const untagged = at("Lumen - Salt Lines.mp3");
+    const broken = at("03. Static.flac");
+    const played = at("04. Loose.flac");
+    const renamed = at("Lumen - My Name.m4a");
+    await fs.mkdir(path.dirname(rip), { recursive: true });
+    for (const f of [rip, untagged, broken, played, renamed]) await fs.writeFile(f, "audio");
+
+    const asked: string[] = [];
+    const readFile = async (file: string) => {
+      asked.push(path.basename(file));
+      if (file === broken) return null;
+      if (file === untagged) return { durationSec: 200 };
+      return { durationSec: 200, title: "Ember", artist: "Tidewater", position: 2, lossless: true };
+    };
+    const old = (id: string, filePath: string, over: Partial<Track>) =>
+      track({ id, source: "local", sourceTrackId: id, filePath, durationSec: 90, ...over });
+    const library = fakeLibrary([
+      // Both were in the library, and played, before files were read.
+      old("local:played", played, { title: "04. Loose", artist: undefined }),
+      old("local:renamed", renamed, { title: "My Name", artist: "Lumen" }),
+    ]);
+    await reconcileLibrary(library, undefined, dir, readFile);
+    const byFile = (f: string) => library.all().find((t) => t.filePath === f)!;
+
+    // A new file takes what its tags say.
+    expect(byFile(rip)).toMatchObject({
+      title: "Ember",
+      artist: "Tidewater",
+      durationSec: 200,
+      playlistPos: 2,
+      lossless: true,
+    });
+    // One without tags keeps what its name says, and gains its length.
+    expect(byFile(untagged)).toMatchObject({
+      title: "Salt Lines",
+      artist: "Lumen",
+      durationSec: 200,
+      lossless: false,
+    });
+    // One that cannot be read keeps its filename.
+    expect(byFile(broken).title).toBe("03. Static");
+    expect(byFile(broken).durationSec).toBeUndefined();
+    // A song that was played before keeps its name and its length, and
+    // learns that it is lossless.
+    expect(byFile(played)).toMatchObject({ title: "04. Loose", durationSec: 90, lossless: true });
+    expect(byFile(renamed)).toMatchObject({ title: "My Name", artist: "Lumen", lossless: true });
+    expect(byFile(renamed).playlistPos).toBeUndefined();
+
+    // Only the unread file is asked about again.
+    asked.length = 0;
+    await reconcileLibrary(library, undefined, dir, readFile);
+    expect(asked).toEqual(["03. Static.flac"]);
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
   it("never adopts a file a download already claims", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "soundcli-claimed-"));
     const f = path.join(dir, "song.mp3");

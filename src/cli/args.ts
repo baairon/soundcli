@@ -15,12 +15,19 @@ export type CliCommand =
   | { kind: "unwatch"; links: string[] }
   /** Download what is new on every watched link. */
   | { kind: "sync"; json: boolean }
+  /** Read or change settings (see cli/config-cmd). */
+  | { kind: "config"; action: "list"; json: boolean }
+  | { kind: "config"; action: "get"; key: string; json: boolean }
+  | { kind: "config"; action: "set" | "add" | "remove"; key: string; values: string[] }
+  | { kind: "config"; action: "unset"; key: string }
+  | { kind: "config"; action: "path" }
+  /** List every song (see cli/library-cmd). */
+  | { kind: "library"; json: boolean }
   /**
-   * `in` marks a mistake inside a headless command, which exits 2 like its
-   * other usage errors. `why` says what was wrong when the argument alone
-   * would not.
+   * `in` marks a mistake inside a command, which exits 2 like its other usage
+   * errors. `why` says what was wrong when the argument alone would not.
    */
-  | { kind: "invalid"; arg: string; in?: HeadlessVerb; why?: string };
+  | { kind: "invalid"; arg: string; in?: HeadlessVerb | "config" | "library"; why?: string };
 
 /** Which flags a headless command reads; anything else is a usage error. */
 const FLAGS: Record<HeadlessVerb, readonly string[]> = {
@@ -69,10 +76,49 @@ function parseHeadless(verb: HeadlessVerb, rest: string[]): CliCommand {
   return { kind: "add", links, all, json, ...(into ? { into } : {}) };
 }
 
+function parseConfig(rest: string[]): CliCommand {
+  const wrong = (arg: string, why?: string): CliCommand => ({
+    kind: "invalid",
+    arg,
+    in: "config",
+    ...(why ? { why } : {}),
+  });
+  if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
+  const json = rest.includes("--json");
+  const [action = "list", key, ...values] = rest.filter((a) => a !== "--json");
+  switch (action) {
+    case "list":
+      return key ? wrong(key) : { kind: "config", action, json };
+    case "path":
+      return key ? wrong(key) : { kind: "config", action };
+    case "get":
+    case "unset":
+      if (!key) return wrong(action, `config ${action} needs a key`);
+      if (values.length > 0) return wrong(values[0]!);
+      return action === "get"
+        ? { kind: "config", action, key, json }
+        : { kind: "config", action, key };
+    case "set":
+    case "add":
+    case "remove":
+      if (!key) return wrong(action, `config ${action} needs a key and a value`);
+      return { kind: "config", action, key, values };
+    default:
+      return wrong(action, `config has list, get, set, add, remove, unset and path, not "${action}"`);
+  }
+}
+
 export function parseCliArgs(argv: string[]): CliCommand {
   const args = argv.filter((a) => a.trim() !== "");
   if (args.length === 0) return { kind: "run" };
   const verb = args[0]!;
+  if (verb === "config") return parseConfig(args.slice(1));
+  if (verb === "library") {
+    const bad = args.slice(1).find((a) => a !== "--json");
+    return bad
+      ? { kind: "invalid", arg: bad, in: "library", why: `library takes only --json, not "${bad}"` }
+      : { kind: "library", json: args.includes("--json") };
+  }
   if (verb === "add" || verb === "watch" || verb === "unwatch" || verb === "sync") {
     return parseHeadless(verb, args.slice(1));
   }
@@ -93,6 +139,8 @@ usage
   sndcli add <link>...      download with no dashboard, then exit
   sndcli watch <link>...    remember a link, to keep it current
   sndcli sync               download what is new on every watched link
+  sndcli config             list every setting, with its value and default
+  sndcli library            list every song with its tab, artist and title
   sndcli --version          print the version
   sndcli --help             print this
 
@@ -112,6 +160,36 @@ watch
   sndcli unwatch <link>...  stop watching; saved files stay
   sndcli sync [--json]      same output and exit codes as add
 
+config
+  sndcli config [--json]    every setting, its value, default and meaning
+  sndcli config get <key>   print one setting
+  sndcli config set <key> <value>...
+                            change one; a list takes several values
+  sndcli config add <key> <value>...
+  sndcli config remove <key> <value>...
+                            add to a list setting, or take from it
+  sndcli config unset <key> back to the default
+  sndcli config path        where the config file is
+
+tabs
+  sndcli config add tabRules "<tab>=artist:<name>"
+                            a tab of your own: every song by that artist.
+                            title: and folder: work the same way, | goes
+                            between several names and * stands for anything
+  sndcli config set tabOrder <tab>...
+                            the tabs to show first
+
+convert
+  sndcli config add convertRules "<type>=<type>"
+                            what a song you add yourself becomes: flac=m4a,
+                            or * for every type. nothing is converted
+                            without a rule, and lossless stays lossless in m4a
+
+library
+  sndcli library [--json]   every song, by tab then artist; --json prints one
+                            object per song: id, tab, artist, title, playlist,
+                            path, seconds, lossless
+
 add and sync exit with
   0     done, or handed over
   1     something failed that another try could fix
@@ -122,4 +200,6 @@ add and sync exit with
 
 tip: quote links that contain & (e.g. "https://...?list=...")
 tip: run "sndcli sync" from Task Scheduler, cron or launchd
+tip: songs you put in the music folder yourself are picked up when the
+     dashboard opens, or when add or sync runs
 `;

@@ -38,6 +38,12 @@ export interface Track {
   filePath: string;
   /** Byte size of the audio file, recorded so a renamed file can be re-linked. */
   fileSize?: number;
+  /**
+   * Whether the file holds lossless audio, read from the file itself (see
+   * reconcile). Unset on a hand-added song means it has not been read yet;
+   * a download is never lossless and never carries this.
+   */
+  lossless?: boolean;
   webpageUrl?: string;
   /** Playlist this track was downloaded under, if any. */
   playlist?: string;

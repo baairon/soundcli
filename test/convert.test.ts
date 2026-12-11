@@ -90,6 +90,59 @@ describe("convertLibrary", () => {
     expect(changed[0]!.fileSize).toBe("converted".length);
   });
 
+  it("converts by a recipe, a lossless file included", async () => {
+    const file = path.join(root, "FLAC", "Glass Hours.flac");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "flac");
+    const alac = { ext: "m4a", audio: ["-c:a", "alac"] };
+    const { result, changed } = await convertLibrary([{ ...track("x", "flac"), filePath: file }], alac);
+
+    expect(result.converted).toBe(1);
+    expect(changed[0]!.filePath).toBe(path.join(root, "FLAC", "Glass Hours.m4a"));
+    const args = vi.mocked(execa).mock.calls[0]![1] as string[];
+    expect(args.join(" ")).toContain("-c:v copy -c:a alac -f ipod");
+    expect(await exists(file)).toBe(false);
+  });
+
+  it("keeps a lossless song lossless when it becomes m4a", async () => {
+    const flac = await place({ ...track("Glass Hours", "flac"), lossless: true });
+    const mp3 = await place(track("Salt Lines", "mp3"));
+    const { result, changed } = await convertLibrary([flac, mp3], "m4a");
+
+    expect(result.converted).toBe(2);
+    const args = vi.mocked(execa).mock.calls.map((c) => (c[1] as string[]).join(" "));
+    expect(args[0]).toContain("-c:a alac -f ipod");
+    expect(args[1]).toContain("-c:a aac -b:a 192k -f ipod");
+    expect(changed.map((t) => t.lossless)).toEqual([true, undefined]);
+
+    // mp3 has no lossless form: asked for, the song becomes one and says so.
+    const again = await convertLibrary(changed, "mp3");
+    expect(again.result.converted).toBe(2);
+    expect(again.changed.map((t) => t.lossless)).toEqual([false, undefined]);
+
+    // With the user's own options soundcli did not choose the codec, so the
+    // song is read again by the rescan.
+    const own = await convertLibrary(again.changed.slice(0, 1), { ext: "m4a", audio: ["-c:a", "alac"] });
+    expect(own.changed[0]!.lossless).toBeUndefined();
+  });
+
+  it("keeps the original, and no copy, when the original cannot be removed", async () => {
+    const t = await place(track("Song One", "m4a"));
+    // Windows refuses to delete a song the player has open.
+    const rm = vi.spyOn(fs, "rm").mockImplementation(async (file) => {
+      if (file === t.filePath) throw new Error("EBUSY: resource busy or locked");
+      await fs.unlink(file as string).catch(() => {});
+    });
+    const { result, changed } = await convertLibrary([t], "mp3");
+    rm.mockRestore();
+
+    expect(result.converted).toBe(0);
+    expect(result.failed).toEqual([t.filePath]);
+    expect(changed).toEqual([]);
+    expect(await exists(t.filePath)).toBe(true);
+    expect(await exists(path.join(root, "YouTube", "Set A", "Song One.mp3"))).toBe(false);
+  });
+
   it("leaves songs that are already in the target format alone", async () => {
     const already = await place(track("Song One", "mp3"));
     const other = await place(track("Song Two", "m4a"));

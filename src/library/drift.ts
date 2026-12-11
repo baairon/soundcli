@@ -181,26 +181,6 @@ const SOURCE_BY_FOLDER = new Map<string, SourceId>(
 );
 
 /**
- * The tab a track displays under: the top-level source folder its file sits
- * in, so the visible grouping follows the file manager like playlists do.
- * Anything under an unrecognized folder, or loose at the library root, reads
- * as "local"; a file living outside the library keeps its download
- * provenance. Display-only: `track.source` (identity, dedupe scope) never
- * changes.
- */
-export function displaySource(
-  t: Track,
-  libraryDir: string | undefined,
-): SourceId {
-  if (!libraryDir) return t.source;
-  const rel = path.relative(libraryDir, t.filePath);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return t.source;
-  const segs = rel.split(path.sep);
-  if (segs.length < 2) return "local"; // loose at the library root
-  return SOURCE_BY_FOLDER.get(segs[0]!) ?? "local";
-}
-
-/**
  * The playlist a file's location implies, so on-disk organization is the
  * source of truth for grouping: the immediate parent folder's name, after
  * stepping past the source root (YouTube, SoundCloud, …) and its owner

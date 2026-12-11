@@ -3,7 +3,6 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  displaySource,
   findDuplicates,
   nameKey,
   indexAudioByBasename,
@@ -115,30 +114,6 @@ describe("playlistFromPath", () => {
     expect(
       playlistFromPath(path.join(os.tmpdir(), "x", "song.mp3"), lib),
     ).toBeUndefined();
-  });
-});
-
-describe("displaySource", () => {
-  const lib = path.join(os.tmpdir(), "lib");
-  const at = (...segs: string[]) =>
-    track({ filePath: path.join(lib, ...segs) });
-
-  it("follows the top-level folder, not download provenance", () => {
-    expect(displaySource(at("YouTube", "Chill", "s.mp3"), lib)).toBe("youtube");
-    // A youtube download moved under SoundCloud/ re-tabs as soundcloud.
-    expect(displaySource(at("SoundCloud", "Chill", "s.mp3"), lib)).toBe(
-      "soundcloud",
-    );
-    expect(displaySource(at("Links", "s.mp3"), lib)).toBe("link");
-  });
-  it("reads unrecognized folders and the library root as local", () => {
-    expect(displaySource(at("My Mix", "s.mp3"), lib)).toBe("local");
-    expect(displaySource(at("s.mp3"), lib)).toBe("local");
-  });
-  it("falls back to provenance outside the library or without one", () => {
-    const outside = track({ filePath: path.join(os.tmpdir(), "x", "s.mp3") });
-    expect(displaySource(outside, lib)).toBe("youtube");
-    expect(displaySource(at("SoundCloud", "s.mp3"), undefined)).toBe("youtube");
   });
 });
 

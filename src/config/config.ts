@@ -26,6 +26,39 @@ export interface Config {
    * the setting existed still reads as the m4a default.
    */
   audioFormat?: AudioFormat;
+  /**
+   * What a song added to the folder by hand becomes, one rule per file type
+   * and `*` for the rest: `mp3` joins `audioFormat`, `ogg=mp3 -b:a 256k`
+   * names the target and ffmpeg's audio options (see library/auto-convert).
+   * No rules to begin with: nothing is converted.
+   */
+  convertRules?: string[];
+  /** Library tabs shown first, in this order. */
+  tabOrder?: string[];
+  /**
+   * The tabs beyond All and the platforms, one rule each: `<tab>=artist:<name>`
+   * shows every song by that artist under that tab (see library/categories).
+   */
+  tabRules?: string[];
+  /** Songs downloaded at once. */
+  parallelDownloads?: number;
+}
+
+export const DEFAULT_PARALLEL_DOWNLOADS = 3;
+export const MAX_PARALLEL_DOWNLOADS = 8;
+
+/**
+ * The file is edited by hand too, so a key of the wrong shape is dropped and
+ * its default applies, rather than a typo breaking the library or the queue.
+ */
+function dropMalformed(cfg: Config): Config {
+  const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
+  const n = cfg.parallelDownloads;
+  if (!strings(cfg.tabOrder)) delete cfg.tabOrder;
+  if (!strings(cfg.tabRules)) delete cfg.tabRules;
+  if (!strings(cfg.convertRules)) delete cfg.convertRules;
+  if (!(Number.isInteger(n) && n! >= 1 && n! <= MAX_PARALLEL_DOWNLOADS)) delete cfg.parallelDownloads;
+  return cfg;
 }
 
 /** Drop deprecated keys before returning config or writing it to disk. */
@@ -45,10 +78,10 @@ export const defaultConfig: Config = {
   audioFormat: DEFAULT_AUDIO_FORMAT,
 };
 
-export async function loadConfig(): Promise<Config> {
+export async function loadConfig(file: string = configFile): Promise<Config> {
   let raw: string;
   try {
-    raw = await fs.readFile(configFile, "utf8");
+    raw = await fs.readFile(file, "utf8");
   } catch {
     // True first run (no config yet): ask the OS where Music really lives.
     // Once a config file exists this never runs again, so the registry is
@@ -64,20 +97,63 @@ export async function loadConfig(): Promise<Config> {
         cfg.spotifyHandle = normalizeSpotifyHandle(parsed.spotifyProfile);
       }
     }
-    return stripDeprecatedConfig(cfg);
+    return dropMalformed(stripDeprecatedConfig(cfg));
   } catch {
     return { ...defaultConfig };
   }
 }
 
-export async function saveConfig(config: Config): Promise<void> {
-  await fs.mkdir(path.dirname(configFile), { recursive: true });
+export async function saveConfig(
+  config: Config,
+  file: string = configFile,
+): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  // Through a temp file and a rename: patchConfig in another process reads
+  // this file before it writes, and must never read half of it.
+  const tmp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(
-    configFile,
+    tmp,
     JSON.stringify(stripDeprecatedConfig(config), null, 2),
     "utf8",
   );
+  await fs.rename(tmp, file);
   // Pre-create the music folder so downloads and "open folder" always land
   // somewhere real; a bad path must never break a config save.
   await fs.mkdir(config.libraryDir, { recursive: true }).catch(() => {});
+}
+
+/** One config write at a time within this process. */
+let patching: Promise<unknown> = Promise.resolve();
+
+/**
+ * Change the config as it is on disk now, not as this process last read it.
+ * The dashboard and `sndcli config` both write here, so a setting changed by
+ * one is never put back by the other's next save.
+ */
+export function patchConfig(
+  change: (current: Config) => Config,
+  file: string = configFile,
+): Promise<Config> {
+  const next = patching.then(async () => {
+    const updated = change(await loadConfig(file));
+    await saveConfig(updated, file);
+    return updated;
+  });
+  patching = next.catch(() => {});
+  return next;
+}
+
+/**
+ * The keys that differ between two configs, for writing only what the
+ * dashboard itself changed. A removed key comes back as undefined, which a
+ * save leaves out of the file.
+ */
+export function changedKeys(prev: Config, next: Config): Partial<Config> {
+  const a = prev as unknown as Record<string, unknown>;
+  const b = next as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) out[k] = b[k];
+  }
+  return out as Partial<Config>;
 }

@@ -6,7 +6,12 @@ import { ensureFfmpeg } from "../bin/ffmpeg-fetch";
 import { ensureMpvInstalled } from "../bin/mpv-install";
 import { finalizeStagedYtDlp } from "../bin/ytdlp-fetch";
 import { maybeUpdateYtDlp } from "../bin/ytdlp-update";
-import { loadConfig, saveConfig, type Config } from "../config/config";
+import {
+  changedKeys,
+  loadConfig,
+  patchConfig,
+  type Config,
+} from "../config/config";
 import { promises as fs } from "node:fs";
 import { DownloadQueue } from "../download/queue";
 import { loadQueue } from "../download/persist";
@@ -15,6 +20,7 @@ import { TICK_MS } from "../cli/instance";
 import { Library as LibraryStore } from "../library/library";
 import { migrateOwnerLayout } from "../library/migrate";
 import { reconcileLibrary } from "../library/reconcile";
+import { autoConvertAdded } from "../library/auto-convert";
 import { legacyArchiveFile } from "../config/paths";
 import type { Track } from "../library/types";
 import { Playback, type PlaybackState } from "../player/playback";
@@ -111,6 +117,11 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
   const [mpvStatus, setMpvStatus] = useState<string | null>(null);
   const [boot, setBoot] = useState<Boot | null>(null);
   const [config, setConfigState] = useState<Config | null>(null);
+  // The config as last rendered, for working out what a change touched.
+  const lastConfig = useRef<Config | null>(null);
+  lastConfig.current = config;
+  // Stops an auto-convert in flight when the app quits.
+  const convertAbort = useRef(new AbortController());
   // Bumped by `r` on the setup-failed screen to re-run the whole bootstrap.
   const [bootAttempt, setBootAttempt] = useState(0);
   // Guards the bootstrap effect against overlapping runs across retries.
@@ -170,6 +181,30 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
   const [playlistsDepth, setPlaylistsDepth] =
     useState<PlaylistsDepth>("sets");
 
+  // After a rescan: songs dropped into the folder by hand are converted by
+  // the rules in the config (see library/auto-convert), with one calm line to
+  // say so.
+  const convertAdded = useCallback(
+    (cfg: Config, library: LibraryStore, queue: DownloadQueue, playback: Playback) => {
+      void autoConvertAdded({
+        library,
+        config: cfg,
+        busy: () => queue.activeCount > 0,
+        playing: () => playback.getState().track?.filePath,
+        ensureTools: () => ensureFfmpeg(),
+        signal: convertAbort.current.signal,
+      })
+        .then((line) => {
+          if (!line) return;
+          setMpvStatus(line);
+          if (mpvStatusTimer.current) clearTimeout(mpvStatusTimer.current);
+          mpvStatusTimer.current = setTimeout(() => setMpvStatus(null), 8000);
+        })
+        .catch(() => {});
+    },
+    [],
+  );
+
   useEffect(() => {
     if (booting.current) return;
     booting.current = true;
@@ -177,7 +212,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
       const cfg = await loadConfig();
       // A link passed on the command line means the user has self-onboarded:
       // skip the welcome tour and drop straight into downloading it (the
-      // saveConfig below persists the flag).
+      // config write below persists the flag).
       if (initialAdd) cfg.firstRunComplete = true;
       // One process owns the library and queue. A background `sndcli add`
       // holding them saves its queue and steps aside, and the restore below
@@ -325,6 +360,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
           .finally(() => {
             lastReconcile.current = Date.now();
             reconciling.current = false;
+            convertAdded(cfg, library, queue, playback);
           });
       }
       if (initialAdd) {
@@ -332,7 +368,8 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
         setRegion("content");
         setPendingAdd(initialAdd);
       }
-      void saveConfig(cfg);
+      // In line with every later write (see setConfig), so none overtakes it.
+      void patchConfig(() => cfg).catch(() => {});
     })()
       .catch((e: unknown) => {
         // A dashboard that could not finish setup cannot take links in, so it
@@ -396,8 +433,9 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
       .finally(() => {
         lastReconcile.current = Date.now();
         reconciling.current = false;
+        if (config) convertAdded(config, library, boot.queue, boot.playback);
       });
-  }, [boot, config]);
+  }, [boot, config, convertAdded]);
 
   useEffect(() => {
     if (
@@ -410,6 +448,7 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
   }, [section, runReconcile]);
 
   const quitAll = useCallback(() => {
+    convertAbort.current.abort();
     boot?.queue.suspend();
     boot?.library.flushSync();
     boot?.playback.quit();
@@ -539,9 +578,13 @@ export function App({ initialAdd }: { initialAdd?: string } = {}) {
 
   const setConfig = useCallback(
     (c: Config) => {
+      const prev = lastConfig.current;
       setConfigState(c);
       boot?.queue.updateConfig(c);
-      void saveConfig(c);
+      // Only what this change touched is written, so a setting that
+      // `sndcli config` changed while this dashboard was open stays.
+      const changes = prev ? changedKeys(prev, c) : c;
+      void patchConfig((disk) => ({ ...disk, ...changes })).catch(() => {});
     },
     [boot],
   );

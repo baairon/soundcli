@@ -15,22 +15,21 @@ import { COLOR, ICON } from "../theme";
 import { cleanText, formatDuration, formatRuntime } from "../../util/format";
 import { fuzzyFilter } from "../../util/fuzzy";
 import { deleteTracks } from "../../library/delete";
-import { displaySource, setFolderKey } from "../../library/drift";
+import { setFolderKey } from "../../library/drift";
+import {
+  buildCategories,
+  parseTabRule,
+  OTHER,
+  type CategoryKey,
+} from "../../library/categories";
 import { renamePlaylist, renameTrack } from "../../library/rename";
-import { SOURCE_LABELS, type SourceId, type Track } from "../../library/types";
+import type { Track } from "../../library/types";
 import { shuffledOrder } from "../../player/order";
-
-const SOURCE_ORDER: SourceId[] = [
-  "youtube",
-  "soundcloud",
-  "spotify",
-  "link",
-  "local",
-];
 
 interface SetInfo {
   key: string;
-  source: SourceId;
+  /** The tab the set shows under. */
+  source: CategoryKey;
   owner?: string;
   name: string;
   tracks: Track[];
@@ -97,16 +96,29 @@ export function Playlists() {
     [library, doneCount, libVersion],
   );
 
+  // The Library's tabs. A set is a folder, so of the tab rules only those
+  // about a folder apply here: one song's artist says nothing about its set.
+  const cats = useMemo(
+    () =>
+      buildCategories(
+        songs,
+        config.libraryDir,
+        config.tabOrder,
+        (config.tabRules ?? []).filter((r) => parseTabRule(r)?.field === "folder"),
+      ),
+    [songs, config],
+  );
+
   // Bucket tracks into sets, preserving first-appearance (newest-first) order.
-  // A set is the folder its files sit in (like the Library tabs), so
-  // re-sorting on disk re-homes tracks here too, and metadata drift (an
-  // ownerless stray in an owned folder) can never split a folder into two
-  // look-alike playlists. Tracks outside the library group by metadata.
+  // A set is the folder its files sit in, so re-sorting on disk re-homes
+  // tracks here too, and metadata drift (an ownerless stray in an owned
+  // folder) can never split a folder into two look-alike playlists. Tracks
+  // outside the library group by metadata.
   const sets = useMemo(() => {
     const byKey = new Map<string, SetInfo>();
     const ordered: SetInfo[] = [];
     for (const t of songs) {
-      const src = displaySource(t, config.libraryDir);
+      const src = cats.of(t);
       const key =
         setFolderKey(t, config.libraryDir) ??
         `${src}|${t.owner ?? ""}|${t.playlist ?? "Other"}`;
@@ -135,7 +147,7 @@ export function Playlists() {
       );
     }
     return ordered;
-  }, [songs, config.libraryDir]);
+  }, [songs, config.libraryDir, cats]);
 
   const searching = q.trim().length > 0;
   const filteredSets = useMemo(() => {
@@ -143,17 +155,18 @@ export function Playlists() {
     return fuzzyFilter(q, sets, (s) => [s.name, s.owner]);
   }, [sets, searching, q]);
 
+  // Tabs that hold a set, in the library's tab order; here counts are sets.
   const presentSources = useMemo(() => {
     const set = new Set(sets.map((s) => s.source));
-    return SOURCE_ORDER.filter((s) => set.has(s));
-  }, [sets]);
+    return cats.tabs.filter((s) => set.has(s));
+  }, [sets, cats]);
   const tabs = useMemo<SourceFilter[]>(
     () => ["all", ...presentSources],
     [presentSources],
   );
 
   const countBySource = useMemo(() => {
-    const m = new Map<SourceId, number>();
+    const m = new Map<CategoryKey, number>();
     for (const s of sets) m.set(s.source, (m.get(s.source) ?? 0) + 1);
     return m;
   }, [sets]);
@@ -404,19 +417,21 @@ export function Playlists() {
 
   // Sets-view rows, grouped by source unless a search or tab narrows the view.
   const setGroups = useMemo<SongGroup[]>(() => {
-    if (searching || filter !== "all" || presentSources.length <= 1) {
+    if (searching || filter !== "all") {
       return [{ items: visibleSets.map(toSetItem) }];
     }
-    return presentSources
+    // Every tab gets its group, then the sets that have no tab.
+    const groups = [...presentSources, OTHER]
       .map((src) => {
         const inSrc = visibleSets.filter((s) => s.source === src);
         return {
-          title: `${SOURCE_LABELS[src]}  ${ICON.dot}  ${inSrc.length}`,
+          title: `${cats.label(src)}  ${ICON.dot}  ${inSrc.length}`,
           items: inSrc.map(toSetItem),
         };
       })
       .filter((g) => g.items.length > 0);
-  }, [searching, filter, presentSources, visibleSets]);
+    return groups.length > 1 ? groups : [{ items: visibleSets.map(toSetItem) }];
+  }, [searching, filter, presentSources, visibleSets, cats]);
 
   const handleSetDelete = useCallback(
     (value: string) => {
@@ -473,7 +488,7 @@ export function Playlists() {
     const subtitle = [
       `${n} song${n === 1 ? "" : "s"}`,
       formatRuntime(totalSec),
-      SOURCE_LABELS[active.source],
+      cats.label(active.source),
     ]
       .filter(Boolean)
       .join(`  ${ICON.dot}  `);
@@ -557,7 +572,12 @@ export function Playlists() {
   return (
     <Box flexDirection="column">
       <Header title="Playlists" subtitle={subtitle} focused={focused} />
-      <SourceTabs tabs={tabs} active={filter} count={tabCount} />
+      <SourceTabs
+        tabs={tabs}
+        active={filter}
+        count={tabCount}
+        label={cats.label}
+      />
       {showSearchRow ? (
         <Box marginBottom={compact ? 0 : 1} flexShrink={0}>
           {confirm ? (

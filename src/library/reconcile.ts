@@ -1,5 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { execa } from "execa";
+import { resolvedFfprobePath } from "../bin/ffmpeg-fetch";
 import type { Library } from "./library";
 import { libId, type Track } from "./types";
 import {
@@ -14,6 +16,64 @@ import {
   titleFromFilename,
 } from "./drift";
 import { sanitizeName } from "../ytdlp/args";
+
+/** What an audio file says about itself. */
+export interface FileFacts {
+  durationSec?: number;
+  title?: string;
+  artist?: string;
+  /** Its place in its folder, from the track and disc numbers. */
+  position?: number;
+  /** The audio is lossless (FLAC, WAV, Apple Lossless). */
+  lossless?: boolean;
+}
+
+/** Hand-added files read at once. */
+const READERS = 8;
+
+/** The codecs that lose nothing. */
+const LOSSLESS_CODEC = /^(alac|flac|pcm_|wavpack|ape|tta)/;
+
+/** Read a file's length and tags with ffprobe. Null when it cannot be read. */
+export async function readAudioFile(file: string): Promise<FileFacts | null> {
+  try {
+    const { stdout } = await execa(resolvedFfprobePath(), [
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "format=duration:format_tags:stream=codec_name:stream_tags",
+      "-of",
+      "json",
+      file,
+    ]);
+    const probe = JSON.parse(stdout) as {
+      format?: { duration?: string; tags?: Record<string, unknown> };
+      streams?: { codec_name?: string; tags?: Record<string, unknown> }[];
+    };
+    // A FLAC spells its tags in capitals, and an Ogg keeps them on the stream.
+    const tags: Record<string, string> = {};
+    for (const set of [probe.streams?.[0]?.tags, probe.format?.tags]) {
+      for (const [k, v] of Object.entries(set ?? {})) tags[k.toLowerCase()] = String(v).trim();
+    }
+    const count = (v?: string): number | undefined => {
+      const n = parseInt(v ?? "", 10);
+      return n > 0 ? n : undefined;
+    };
+    const track = count(tags.track);
+    const duration = Number(probe.format?.duration);
+    return {
+      durationSec: duration > 0 ? duration : undefined,
+      title: tags.title || undefined,
+      artist: tags.artist || undefined,
+      position: track && ((count(tags.disc) ?? 1) - 1) * 1000 + track,
+      lossless: LOSSLESS_CODEC.test(probe.streams?.[0]?.codec_name ?? ""),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface ReconcileResult {
   /** Dead index entries removed (file was gone from disk). */
@@ -33,14 +93,15 @@ export interface ReconcileResult {
 /**
  * Silent library hygiene: drop entries whose audio file is gone, collapse a
  * track indexed twice down to one entry (deleting a redundant second file),
- * adopt audio the user added by hand, and heal owner drift so a folder never
- * splits into look-alike playlists. Mutates the library in place; never
- * touches the network.
+ * adopt audio the user added by hand and read its length and tags, and heal
+ * owner drift so a folder never splits into look-alike playlists. Mutates the
+ * library in place; never touches the network.
  */
 export async function reconcileLibrary(
   library: Library,
   existsCache?: Map<string, boolean>,
   libraryDir?: string,
+  readFile: (file: string) => Promise<FileFacts | null> = readAudioFile,
 ): Promise<ReconcileResult> {
   let prunedMissing = 0;
   let mergedDuplicates = 0;
@@ -224,6 +285,42 @@ export async function reconcileLibrary(
       adopted = adoptions.length;
     }
   }
+
+  // 3b) Read each hand-added file once: whether it is lossless (unset means
+  //     not read yet), its length, and the title, artist and track number in
+  //     its tags, which say more than a filename can ("01. Title" names no
+  //     artist). The tags name a song nobody has played yet; one that has
+  //     been played keeps the name it has.
+  const unread = library
+    .all()
+    .filter((t) => t.source === "local" && t.lossless === undefined);
+  const read: Track[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(READERS, unread.length) }, async () => {
+      while (next < unread.length) {
+        const entry = unread[next++]!;
+        const facts = await readFile(entry.filePath);
+        // The live entry, so a change made meanwhile is kept.
+        const t = library.get(entry.id);
+        if (!t || !facts) continue;
+        const named = facts.title !== undefined && t.durationSec === undefined;
+        read.push({
+          ...t,
+          lossless: facts.lossless === true,
+          durationSec: t.durationSec ?? facts.durationSec,
+          ...(named
+            ? {
+                title: facts.title!,
+                artist: facts.artist ?? t.artist,
+                playlistPos: t.playlistPos ?? facts.position,
+              }
+            : {}),
+        });
+      }
+    }),
+  );
+  if (read.length > 0) await library.upsertMany(read);
 
   // 4) Heal owner drift: the download layout files every owned track under
   //    <Source>/<owner>/…, so a folder's rightful owner is the sibling owner

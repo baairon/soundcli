@@ -1,17 +1,19 @@
 import { Box, Text } from "ink";
-import { SOURCE_LABELS, type SourceId } from "../../library/types";
+import type { CategoryKey } from "../../library/categories";
 import { COLOR } from "../theme";
 
-export type SourceFilter = "all" | SourceId;
+/** "all", or one tab (see library/categories). */
+export type SourceFilter = "all" | CategoryKey;
 
 interface SourceTabsProps {
   tabs: SourceFilter[];
   active: SourceFilter;
   count: (tab: SourceFilter) => number;
+  label: (tab: CategoryKey) => string;
 }
 
-/** Source filter bar shared by Library and Playlists (All · YouTube · …). */
-export function SourceTabs({ tabs, active, count }: SourceTabsProps) {
+/** Tab bar shared by Library, Playlists and History (All · YouTube · …). */
+export function SourceTabs({ tabs, active, count, label }: SourceTabsProps) {
   return (
     <Box flexShrink={0}>
       {tabs.map((tb, i) => {
@@ -24,7 +26,7 @@ export function SourceTabs({ tabs, active, count }: SourceTabsProps) {
               dimColor={!here}
               bold={here}
             >
-              {tb === "all" ? "All" : SOURCE_LABELS[tb]}
+              {tb === "all" ? "All" : label(tb)}
             </Text>
             <Text dimColor>{` ${count(tb)}`}</Text>
           </Box>

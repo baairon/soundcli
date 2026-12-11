@@ -16,6 +16,7 @@ import {
   type QueueItem,
 } from "../download/queue";
 import { shortError } from "../download/reason";
+import { autoConvertAdded } from "../library/auto-convert";
 import { Library } from "../library/library";
 import { migrateOwnerLayout } from "../library/migrate";
 import { reconcileLibrary } from "../library/reconcile";
@@ -162,6 +163,14 @@ async function bootEngine(note: (message: string) => void): Promise<Engine> {
   }
   // "Already saved" has to be true before anything is skipped on its word.
   await reconcileLibrary(library, exists, config.libraryDir).catch(() => {});
+  // A song added by hand is converted by the rules before anything
+  // downloads, so a scheduled sync keeps the folder tidy too.
+  const converted = await autoConvertAdded({
+    library,
+    config,
+    ensureTools: () => ensureFfmpeg(note),
+  }).catch(() => null);
+  if (converted) note(converted);
   const queue = new DownloadQueue(config, library, undefined, () =>
     ensureFfmpeg(note),
   );

@@ -54,6 +54,18 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command.kind === "config") {
+    const { runConfig } = await import("./cli/config-cmd");
+    process.exit(await runConfig(command));
+  }
+
+  if (command.kind === "library") {
+    const { runLibrary } = await import("./cli/library-cmd");
+    // No process.exit: a long list has to finish writing to a pipe first.
+    process.exitCode = await runLibrary(command.json);
+    return;
+  }
+
   if (
     command.kind === "add" ||
     command.kind === "watch" ||

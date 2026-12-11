@@ -15,16 +15,8 @@ import { COLOR, ICON } from "../theme";
 import { cleanText, formatDuration } from "../../util/format";
 import { fuzzyFilter } from "../../util/fuzzy";
 import { deleteTracks } from "../../library/delete";
-import { displaySource } from "../../library/drift";
-import { SOURCE_LABELS, type SourceId, type Track } from "../../library/types";
-
-const SOURCE_ORDER: SourceId[] = [
-  "youtube",
-  "soundcloud",
-  "spotify",
-  "link",
-  "local",
-];
+import { buildCategories } from "../../library/categories";
+import type { Track } from "../../library/types";
 
 /**
  * Recently played, newest first. Replays float a track back to the top
@@ -73,39 +65,21 @@ export function History() {
     [history, histVersion, library, libVersion],
   );
 
-  // Tabs group by where each file sits on disk, matching the Library.
-  const srcOf = useMemo(() => {
-    const m = new Map<string, SourceId>();
-    for (const t of tracks) m.set(t.id, displaySource(t, config.libraryDir));
-    return (t: Track): SourceId => m.get(t.id) ?? t.source;
-  }, [tracks, config.libraryDir]);
-
-  // Sources present in the history, in canonical order, for the filter tabs.
-  const presentSources = useMemo(() => {
-    const set = new Set(tracks.map(srcOf));
-    return SOURCE_ORDER.filter((s) => set.has(s));
-  }, [tracks, srcOf]);
-  const tabs = useMemo<SourceFilter[]>(
-    () => ["all", ...presentSources],
-    [presentSources],
+  // The Library's tabs.
+  const cats = useMemo(
+    () => buildCategories(tracks, config.libraryDir, config.tabOrder, config.tabRules),
+    [tracks, config],
   );
-
-  // Per-source totals beside each tab; counts reflect the whole history.
-  const countBySource = useMemo(() => {
-    const m = new Map<SourceId, number>();
-    for (const t of tracks) {
-      const s = srcOf(t);
-      m.set(s, (m.get(s) ?? 0) + 1);
-    }
-    return m;
-  }, [tracks, srcOf]);
+  const srcOf = cats.of;
+  const tabs = useMemo<SourceFilter[]>(() => ["all", ...cats.tabs], [cats]);
+  // Per-tab totals beside each tab; counts reflect the whole history.
   const tabCount = (tb: SourceFilter): number =>
-    tb === "all" ? tracks.length : countBySource.get(tb) ?? 0;
+    tb === "all" ? tracks.length : cats.count(tb);
 
-  // If the active source disappears (its last play left the library), fall back.
+  // If the active tab disappears (its last play left the library), fall back.
   useEffect(() => {
-    if (filter !== "all" && !presentSources.includes(filter)) setFilter("all");
-  }, [filter, presentSources]);
+    if (filter !== "all" && !cats.tabs.includes(filter)) setFilter("all");
+  }, [filter, cats]);
 
   const inSource = useMemo(
     () =>
@@ -234,7 +208,12 @@ export function History() {
   return (
     <Box flexDirection="column">
       <Header title="Recently played" subtitle={subtitle} focused={focused} />
-      <SourceTabs tabs={tabs} active={filter} count={tabCount} />
+      <SourceTabs
+        tabs={tabs}
+        active={filter}
+        count={tabCount}
+        label={cats.label}
+      />
       {/* The search row doubles as the delete confirm: same single row, so
           the list's height budget never moves. Hidden when compact + idle. */}
       {showSearchRow ? (

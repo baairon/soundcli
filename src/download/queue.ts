@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { constants as fsConstants, promises as fs } from "node:fs";
-import type { Config } from "../config/config";
+import { DEFAULT_PARALLEL_DOWNLOADS, type Config } from "../config/config";
 import { downloadLogFile } from "../config/paths";
 import type { Library } from "../library/library";
 import { libId, type SourceId, type Track } from "../library/types";
@@ -137,9 +137,6 @@ function holdsSong(
 
 /** What a row says when its download finished and left no file to index. */
 const MISSING_ON_DISK = "finished but the file is missing on disk";
-
-/** Fixed number of simultaneous downloads (not user-configurable). */
-const DEFAULT_CONCURRENCY = 3;
 
 /**
  * A title that is missing or just a platform track id (a bare api-v2 stub that
@@ -404,7 +401,7 @@ export class DownloadQueue extends EventEmitter {
   constructor(
     private config: Config,
     private library: Library,
-    private concurrency = DEFAULT_CONCURRENCY,
+    private concurrency = config.parallelDownloads ?? DEFAULT_PARALLEL_DOWNLOADS,
     /** Awaited before each download spawns (the ffmpeg gate); injectable. */
     private ensureTools: () => Promise<void> = async () => {},
     /** Where the queue is saved: the user's own file, unless a test says. */

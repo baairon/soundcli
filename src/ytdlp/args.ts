@@ -13,7 +13,7 @@ export type AudioFormat = "m4a" | "mp3" | "opus";
  * additionally drops the tags every player reads.
  */
 export const AUDIO_FORMATS: readonly { id: AudioFormat; detail: string }[] = [
-  { id: "m4a", detail: "Full Apple Music support, never re-encoded" },
+  { id: "m4a", detail: "Apple Music support, downloads kept as served" },
   { id: "mp3", detail: "Maximum compatibility, re-encoded" },
   { id: "opus", detail: "Smallest at the same quality, no Apple Music support" },
 ];

@@ -15,17 +15,9 @@ import { shuffledOrder } from "../../player/order";
 import { COLOR, ICON } from "../theme";
 import { cleanText, formatDuration } from "../../util/format";
 import { deleteTracks } from "../../library/delete";
-import { displaySource } from "../../library/drift";
+import { buildCategories, OTHER } from "../../library/categories";
 import { renameTrack } from "../../library/rename";
-import { SOURCE_LABELS, type SourceId, type Track } from "../../library/types";
-
-const SOURCE_ORDER: SourceId[] = [
-  "youtube",
-  "soundcloud",
-  "spotify",
-  "link",
-  "local",
-];
+import type { Track } from "../../library/types";
 
 /**
  * Every downloaded song in one place: a flat newest-first list with source
@@ -71,41 +63,21 @@ export function Library() {
     [library, doneCount, libVersion],
   );
 
-  // Tabs group by where each file sits on disk, not where it was downloaded
-  // from, so re-sorting music between the top-level folders re-tabs it.
-  const srcOf = useMemo(() => {
-    const m = new Map<string, SourceId>();
-    for (const t of songs) m.set(t.id, displaySource(t, config.libraryDir));
-    return (t: Track): SourceId => m.get(t.id) ?? t.source;
-  }, [songs, config.libraryDir]);
-
-  // Sources that actually have songs, in canonical order, for the filter tabs.
-  const presentSources = useMemo(() => {
-    const set = new Set(songs.map(srcOf));
-    return SOURCE_ORDER.filter((s) => set.has(s));
-  }, [songs, srcOf]);
-  const tabs = useMemo<SourceFilter[]>(
-    () => ["all", ...presentSources],
-    [presentSources],
+  // The tabs: the platform each song came from, then the tabs the config's
+  // rules make (see library/categories).
+  const cats = useMemo(
+    () => buildCategories(songs, config.libraryDir, config.tabOrder, config.tabRules),
+    [songs, config],
   );
-
-  // Per-source totals shown beside each tab, so the bar reads as a real
-  // segmented control. Counts reflect the whole library, not the search.
-  const countBySource = useMemo(() => {
-    const m = new Map<SourceId, number>();
-    for (const t of songs) {
-      const s = srcOf(t);
-      m.set(s, (m.get(s) ?? 0) + 1);
-    }
-    return m;
-  }, [songs, srcOf]);
+  const srcOf = cats.of;
+  const tabs = useMemo<SourceFilter[]>(() => ["all", ...cats.tabs], [cats]);
   const tabCount = (tb: SourceFilter): number =>
-    tb === "all" ? songs.length : countBySource.get(tb) ?? 0;
+    tb === "all" ? songs.length : cats.count(tb);
 
-  // If the active source disappears (e.g. its last song is removed), fall back.
+  // If the active tab disappears (its last song is removed), fall back.
   useEffect(() => {
-    if (filter !== "all" && !presentSources.includes(filter)) setFilter("all");
-  }, [filter, presentSources]);
+    if (filter !== "all" && !cats.tabs.includes(filter)) setFilter("all");
+  }, [filter, cats]);
 
   // Tracks narrowed to the active source tab.
   const inSource = useMemo(
@@ -137,29 +109,31 @@ export function Library() {
       meta: formatDuration(t.durationSec),
     });
     if (searching) return [{ items: visible.map(toItem) }];
-    if (filter === "all" && presentSources.length > 1) {
-      return presentSources
+    // Under All every tab gets its group, then the songs that have no tab.
+    if (filter === "all") {
+      const groups = [...cats.tabs, OTHER]
         .map((src) => {
           const tracks = inSource.filter((t) => srcOf(t) === src);
           return {
-            title: `${SOURCE_LABELS[src]}  ${ICON.dot}  ${tracks.length}`,
+            title: `${cats.label(src)}  ${ICON.dot}  ${tracks.length}`,
             items: tracks.map(toItem),
           };
         })
         .filter((g) => g.items.length > 0);
+      if (groups.length > 1) return groups;
     }
     return [{ items: visible.map(toItem) }];
-  }, [searching, visible, filter, presentSources, inSource, srcOf]);
+  }, [searching, visible, filter, cats, inSource, srcOf]);
 
   // Shuffles whatever is listed, so during a search it plays the matches.
   // Memoized so its identity holds across unrelated re-renders.
   const action = useMemo(
     () =>
       shuffleRow(
-        searching ? "matches" : filter === "all" ? "all" : SOURCE_LABELS[filter],
+        searching ? "matches" : filter === "all" ? "all" : cats.label(filter),
         visible.length,
       ),
-    [searching, visible, filter],
+    [searching, visible, filter, cats],
   );
 
   // Take over the keyboard only while typing in the search box; a pending
@@ -317,7 +291,12 @@ export function Library() {
   return (
     <Box flexDirection="column">
       <Header title="Library" subtitle={subtitle} focused={focused} />
-      <SourceTabs tabs={tabs} active={filter} count={tabCount} />
+      <SourceTabs
+        tabs={tabs}
+        active={filter}
+        count={tabCount}
+        label={cats.label}
+      />
       {/* The search row doubles as the delete confirm: same single row, so
           the list's height budget never moves. Hidden when compact + idle. */}
       {showSearchRow ? (
